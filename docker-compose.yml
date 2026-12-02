@@ -1,0 +1,25 @@
+services:
+  backend:
+    image: python:3.12-slim
+    working_dir: /app
+    command: ["python", "-m", "dtaostats", "--out", "/data"]
+    environment:
+      SUBTENSOR_URL: ${SUBTENSOR_URL:-wss://entrypoint-finney.opentensor.ai:443}
+      DTAOSTATS_EVERY: ${DTAOSTATS_EVERY:-10}
+      DTAOSTATS_STEP: ${DTAOSTATS_STEP:-20}
+      DTAOSTATS_ROOT_SELLS: ${DTAOSTATS_ROOT_SELLS:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./dtaostats:/app/dtaostats:ro
+      - ./data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"  # reach a node on the host: ws://host.docker.internal:9944
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(time.time() - os.path.getmtime('/data/dtaostats.json') > 900)"]
+      interval: 60s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    restart: unless-stopped
