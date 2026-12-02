@@ -7,10 +7,11 @@ emission logic (runtime spec 497) without any trading.
 
 - **Python standard library only.** No pip packages; runs on the official
   `python:3.12-slim` image without a build step.
-- **Light on the node.** One update reads ~4,000 storage values in 2 batched
-  HTTP requests (~0.5 MB); no per-hotkey scans.
-- **Fast.** About 2 s to read the chain and 4 s to simulate, so the files can
-  be refreshed every 10 blocks (2 minutes).
+- **A JSON for every block.** By default it follows the chain and rewrites the
+  files for each finalized block: about 1 s to read the chain and 2 s to
+  simulate, a quarter of a 12-second block.
+- **Light on the node.** One update reads ~3,400 storage values in 3 HTTP
+  requests (~0.4 MB); no per-hotkey scans.
 - **Checked against the chain.** `--check` replays one block with the model
   and compares every subnet's emission, injection and chain buy with what the
   chain recorded; they agree to ~1e-9 τ.
@@ -25,7 +26,7 @@ docker compose logs -f
 Without Docker (Python 3.11+):
 
 ```sh
-python3 -m dtaostats                 # update ./data every 10 blocks
+python3 -m dtaostats                 # update ./data on every finalized block
 python3 -m dtaostats --once          # latest finalized block, then exit
 python3 -m dtaostats --block 9631448 --url wss://archive.chain.opentensor.ai:443
 python3 -m dtaostats --check         # verify the emission model against the chain
@@ -35,15 +36,18 @@ python3 -m dtaostats --check         # verify the emission model against the cha
 |---|---|---|---|
 | Node endpoint (ws, wss, http, https) | `--url` | `SUBTENSOR_URL` | `wss://entrypoint-finney.opentensor.ai:443` |
 | Output directory | `--out` | `DTAOSTATS_OUT` | `./data` (`/data` in the container) |
-| Blocks between updates | `--every` | `DTAOSTATS_EVERY` | `10` |
+| Blocks between updates | `--every` | `DTAOSTATS_EVERY` | `1` (every finalized block) |
+| Simulated horizons in days | `--horizons` | `DTAOSTATS_HORIZONS` | `1,7,28` |
 | Simulation step (blocks) | `--step` | `DTAOSTATS_STEP` | `20` |
+| Processes for the two simulation scenarios | `--workers` | `DTAOSTATS_WORKERS` | `2` (`1` = one after the other) |
+| Also keep the JSON of the newest N blocks as `blocks/<block>.json` | `--keep` | `DTAOSTATS_KEEP` | `0` (off) |
 | Sell root dividends on arrival (pre-v441 behaviour, for comparison) | `--root-sells` | `DTAOSTATS_ROOT_SELLS` | off |
 | Log level | `--log-level` | `LOG_LEVEL` | `INFO` |
 
-Any node works: a local lite node is best (`ws://host.docker.internal:9944`
-from the container). Blocks older than ~256 need an archive node. The node
-must accept JSON-RPC over HTTP on its RPC port, which Substrate nodes do by
-default.
+Any node works, a local archive or lite node best: from the container it is
+`SUBTENSOR_URL=ws://host.docker.internal:9944 docker compose up -d`. Blocks
+older than ~256 (`--block`) need an archive node. The node must accept
+JSON-RPC over HTTP on its RPC port, which Substrate nodes do by default.
 
 To serve the files with the dtaostats frontend, point its data directory at
 this output (for example mount `./data` as the frontend's `/srv/data`).
@@ -51,6 +55,36 @@ this output (for example mount `./data` as the frontend's `/srv/data`).
 Files are replaced atomically, so readers never see a half-written file. If
 an update fails (node down, timeout), the last good files stay in place and
 the next block retries.
+
+## Design choices
+
+- **Standard library only.** Nothing to install, pin or audit: the container is
+  the official `python:3.12-slim` image with the code mounted read-only, so an
+  update is `git pull` and a restart. Storage hashing (xxHash64, blake2) and
+  SCALE decoding are a few hundred lines, smaller than the dependencies they replace.
+- **Three requests per block instead of thousands.** Everything the model needs
+  is per-subnet aggregates (`TotalAlphaStaked`, `SubnetProtocolAlpha`, ...), read
+  with one batched `state_queryStorageAt`, so nothing scales with the number of
+  hotkeys and following every block costs the node about 0.4 MB per block.
+- **Finalized blocks only.** A file never describes a block that is later
+  replaced; the cost is ~2 blocks (24 s) of latency.
+- **Poll the head only when a block is due.** After an update the loop sleeps
+  until the next block should be final and then checks once a second, a couple
+  of calls per block. A WebSocket subscription would save those, but needs a
+  non-stdlib client.
+- **Two scenarios in two processes.** The holding run and the miners-sell run
+  are independent, so they run side by side and an update takes ~3 s.
+- **Floats, not the runtime's fixed point.** Simpler and fast; `--check` shows
+  the per-block flows agree with the chain to ~1e-9 τ.
+- **Old fields kept, new ones added.** The schema is free, but every reader of
+  today's dtaostats.json (the page, scripts) keeps working; new information goes
+  into new fields.
+- **Horizons are settings.** 1, 7 and 28 days by default, the original field
+  names stay for those; other horizons get fields keyed by their number of days.
+- **Step of 20 blocks**, as the current site runs `tokenomics.py --step 20`;
+  smaller steps change the 28-day results by far less than the digits shown.
+- **Fail safe.** Files are replaced atomically; when an update fails the last
+  good files stay and the next block retries.
 
 ## What changed compared to dtaostats.io
 
@@ -87,13 +121,20 @@ Added: `name`, `moving_price`, `eq_price`, `alpha_staked`, `alpha_protocol`,
 `registered_at`, `immunity_left_blocks`, `dereg_unfavorable`, `dereg_rank`
 (1 = next subnet to be deregistered), the ratio and yield percentages
 (`low_ratio_pct`, `yield_day_pct`, ..., `price_drop_4week_pct`,
-`net_yield_4week_pct`, `est_yield_4week_pct`, `miner_burn_pct`),
+`net_yield_4week_pct`, `est_yield_4week_pct`, `miner_burn_pct`), every
+simulated horizon as `yield_pct`, `price_drop_pct`, `net_yield_pct`,
+`est_price_drop_pct` and `est_yield_pct` (objects keyed by the number of days,
+e.g. `"yield_pct": {"1": 0.16, "7": 1.1, "28": 4.6}`),
 `emission_split`, `root_share`, and this block's flows: `emission_share`,
 `tao_emission`, `tao_injected`, `alpha_injected`, `chain_buy_tao`,
 `alpha_emission`, `root_alpha`, `staker_alpha`.
 
 `dtaostats.csv` keeps the original column names for these metrics, followed
-by the new columns.
+by the new columns; horizons other than 1, 7 and 28 days add `yield_per_<N>d%`,
+`price_drop_<N>d%`, `net_yield_per_<N>d%` and `est_yield_per_<N>d%`.
+
+With `--keep N` the JSON of each block is also saved as `blocks/<block>.json`
+and the newest N are kept.
 
 Definitions:
 
@@ -134,7 +175,11 @@ Each step (20 blocks by default) replays the runtime's coinbase:
    with the subnet's age).
 
 Assumptions: nobody trades, stakes, unstakes or claims; MinerBurned, emission
-weights and gate parameters stay as they are; gamma shares are not modelled.
+weights and gate parameters stay as they are. Not modelled yet: gamma shares.
+A few subnets (7 on 2026-12-02) pay part of their alpha emission into other
+subnets' gamma; at each epoch that alpha is sold into the paying subnet's pool
+and the TAO buys and burns the target's alpha. Their emission and yields are
+right, but those subnets' simulated price changes leave the conversions out.
 
 ## Code
 
@@ -149,7 +194,7 @@ dtaostats/
   simulate.py   the emission model and the one-block check
   output.py     dtaostats.json / dtaostats.csv
   service.py    command line, update loop, --check
-tests/          unittest suites with fixtures captured at block 9631448
+tests/          unittest suites; fixtures captured at block 9631448
 ```
 
 ## Logs
@@ -157,11 +202,11 @@ tests/          unittest suites with fixtures captured at block 9631448
 One line per update:
 
 ```
-2026-12-02T03:31:49Z INFO block 9631517: 128 subnets | chain 1.4s (3 requests, 9 calls, 0.48 MB, 1.33s) | simulation 4.7s | wrote /data/dtaostats.json, /data/dtaostats.csv
+2026-12-02T08:16:41Z INFO block 9632941: 128 subnets | chain 1.1s (3 requests, 8 calls, 0.42 MB, 1.11s) | simulation 2.1s | wrote /data/dtaostats.json, /data/dtaostats.csv
 ```
 
-Node errors are logged with the retry; `LOG_LEVEL=DEBUG` adds tracebacks and
-per-phase timings.
+Node errors are logged with the retry, blocks skipped after a long stall with
+a warning; `LOG_LEVEL=DEBUG` adds tracebacks and per-phase timings.
 
 ## Tests
 
