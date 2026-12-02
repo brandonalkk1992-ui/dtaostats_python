@@ -17,6 +17,8 @@ from .rpc import Rpc, RpcStats
 log = logging.getLogger("dtaostats")
 
 DEFAULT_URL = "wss://entrypoint-finney.opentensor.ai:443"
+BLOCK_SECONDS = 12
+MAX_CATCH_UP = 3  # missed blocks worth computing after a slow update; older ones are skipped
 
 
 def horizons(text: str) -> tuple[int, ...]:
@@ -39,8 +41,11 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="directory for dtaostats.json and dtaostats.csv (env DTAOSTATS_OUT, default ./data)")
     p.add_argument("--block", type=int, help="compute for this block and exit (blocks older than ~256 need an archive node)")
     p.add_argument("--once", action="store_true", help="compute for the latest finalized block and exit")
-    p.add_argument("--every", type=int, default=int(env("DTAOSTATS_EVERY", "10")),
-                   help="blocks between updates in loop mode (env DTAOSTATS_EVERY, default 10 = 2 minutes)")
+    p.add_argument("--every", type=int, default=int(env("DTAOSTATS_EVERY", "1")),
+                   help="blocks between updates in loop mode (env DTAOSTATS_EVERY, default 1 = every finalized block)")
+    p.add_argument("--keep", type=int, default=int(env("DTAOSTATS_KEEP", "0")),
+                   help="also keep the JSON of the newest N blocks as <out>/blocks/<block>.json "
+                        "(env DTAOSTATS_KEEP, default 0 = off)")
     p.add_argument("--horizons", type=horizons, default=env("DTAOSTATS_HORIZONS", "1,7,28"),
                    help="simulated horizons in days (env DTAOSTATS_HORIZONS, default 1,7,28; the original "
                         "dtaostats fields such as yield_4wpct need 1, 7 and 28)")
@@ -64,7 +69,7 @@ def _host(url: str) -> str:
 
 
 def run_once(rpc: Rpc, out: Path, block: int | None, step: int, root_sells: bool = False,
-             executor: ProcessPoolExecutor | None = None, days=simulate.DEFAULT_HORIZONS) -> int:
+             executor: ProcessPoolExecutor | None = None, days=simulate.DEFAULT_HORIZONS, keep: int = 0) -> int:
     rpc.stats = RpcStats()
     started = time.monotonic()
     snap = chain.fetch(rpc, block)
@@ -80,6 +85,8 @@ def run_once(rpc: Rpc, out: Path, block: int | None, step: int, root_sells: bool
     }
     doc = output.build(snap, base, selling, meta)
     paths = output.write(doc, out)
+    if keep > 0:
+        paths.append(output.keep_history(doc, out / "blocks", keep))
     log.info("block %d: %d subnets | chain %.1fs (%s) | simulation %.1fs | wrote %s",
              snap.block, len(base), fetched - started, rpc.stats.summary(), simulated - fetched,
              ", ".join(str(p) for p in paths))
@@ -121,27 +128,54 @@ def main(argv=None) -> int:
         return 0 if check(rpc, args.block) else 1
     executor = ProcessPoolExecutor(max_workers=2) if args.workers > 1 else None
     if args.block is not None or args.once:
-        run_once(rpc, args.out, args.block, args.step, args.root_sells, executor, args.horizons)
+        run_once(rpc, args.out, args.block, args.step, args.root_sells, executor, args.horizons, args.keep)
         return 0
+    follow(rpc, args, executor)
+    return 0
 
+
+def due_blocks(last: int | None, head: int, every: int) -> list[int]:
+    """Blocks to compute now that `head` is finalized: every block since `last` when
+    following each block (the newest MAX_CATCH_UP after a stall), else just `head`."""
+    if last is None:
+        return [head]
+    if every > 1:
+        return [head] if head >= last + every else []
+    missed = list(range(last + 1, head + 1))
+    if len(missed) > MAX_CATCH_UP:
+        log.warning("skipping blocks %d-%d: more than %d behind", missed[0], missed[-MAX_CATCH_UP - 1], MAX_CATCH_UP)
+    return missed[-MAX_CATCH_UP:]
+
+
+def _sleep(seconds: float, stopping: list) -> None:
+    end = time.monotonic() + seconds
+    while not stopping and time.monotonic() < end:
+        time.sleep(min(0.5, max(0.0, end - time.monotonic())))
+
+
+def follow(rpc: Rpc, args: argparse.Namespace, executor: ProcessPoolExecutor | None) -> None:
+    """Write the files for each finalized block (or every `args.every` blocks) until stopped.
+
+    The head is polled once a second only when the next block is due, which keeps the
+    load on the node to a few calls per block on top of the update itself."""
     stopping = []
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stopping.append(True))
-    log.info("updating %s every %d blocks", args.out, args.every)
-    last = None
+    log.info("updating %s every %s", args.out, "block" if args.every == 1 else f"{args.every} blocks")
+    last, seen_at = None, None
     while not stopping:
         try:
             head, _ = chain.resolve_block(rpc, None)
-            if last is None or head >= last + args.every:
-                last = run_once(rpc, args.out, head, args.step, args.root_sells, executor, args.horizons)
+            due = due_blocks(last, head, args.every)
+            if due:
+                seen_at = time.monotonic()
+            for block in due:
+                last = run_once(rpc, args.out, block, args.step, args.root_sells, executor, args.horizons, args.keep)
         except BrokenProcessPool:  # a worker died (e.g. out of memory): start new ones
             log.error("simulation worker died, restarting the workers")
             executor = ProcessPoolExecutor(max_workers=2)
         except Exception as err:  # keep serving the last good files, retry next block
             log.error("update failed: %s", err, exc_info=log.isEnabledFor(logging.DEBUG))
-        for _ in range(12):  # one block
-            if stopping:
-                break
-            time.sleep(1)
+        next_due = BLOCK_SECONDS * args.every - 1.0 - (time.monotonic() - seen_at) if seen_at else 1.0
+        _sleep(max(1.0, next_due), stopping)
     log.info("stopped")
-    return 0

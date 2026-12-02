@@ -205,6 +205,16 @@ def _atomic_write(path: Path, text: str) -> None:
         raise
 
 
+def keep_history(doc: dict, directory: Path, keep: int) -> Path:
+    """Also save this block's JSON as <directory>/<block>.json; only the newest `keep` stay."""
+    path = directory / f"{doc['block']}.json"
+    _atomic_write(path, json.dumps(doc, separators=(",", ":")))
+    saved = sorted((p for p in directory.glob("*.json") if p.stem.isdigit()), key=lambda p: int(p.stem))
+    for old in saved[:-keep]:
+        old.unlink(missing_ok=True)
+    return path
+
+
 def write(doc: dict, directory: Path) -> list[Path]:
     """Write dtaostats.json and dtaostats.csv atomically (readers never see half a file)."""
     json_path = directory / "dtaostats.json"
