@@ -57,10 +57,6 @@ def u64(b: bytes) -> int:
     return int.from_bytes(b, "little")
 
 
-def i64(b: bytes) -> int:
-    return int.from_bytes(b, "little", signed=True)
-
-
 def balance(b: bytes) -> float:
     """TaoBalance / AlphaBalance (u64 rao) in whole tokens."""
     return int.from_bytes(b, "little") / RAO

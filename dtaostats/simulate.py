@@ -26,7 +26,7 @@ import time
 from dataclasses import dataclass, field
 
 from .chain import Snapshot, Subnet
-from .metrics import DEFAULT_VALIDATOR_SHARE, alpha_issuance, block_emission, emission_split
+from .metrics import DEFAULT_VALIDATOR_SHARE, block_emission, emission_split
 from .pool import Pool
 
 log = logging.getLogger(__name__)

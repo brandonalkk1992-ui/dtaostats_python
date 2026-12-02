@@ -10,6 +10,7 @@ hotkey map never has to be scanned.
 import logging
 import time
 from dataclasses import asdict, dataclass, field
+from dataclasses import fields as dataclass_fields
 from typing import Any, Callable
 
 from . import scale
@@ -67,16 +68,11 @@ SUBNET_ITEMS: dict[str, Item] = {
     "alpha_in_emission": _sub("SubnetAlphaInEmission", scale.balance, 0.0),
     "alpha_out_emission": _sub("SubnetAlphaOutEmission", scale.balance, 0.0),
     "excess_tao": _sub("SubnetExcessTao", scale.balance, 0.0),
-    "root_sell_tao": _sub("SubnetRootSellTao", scale.balance, 0.0),
     "emission_enabled": _sub("SubnetEmissionEnabled", scale.boolean, True),
     "subtoken_enabled": _sub("SubtokenEnabled", scale.boolean, False),
     "registration_allowed": _sub("NetworkRegistrationAllowed", scale.boolean, True),
-    "tempo": _sub("Tempo", scale.u16, 360),
     "mechanism": _sub("SubnetMechanism", scale.u16, 0),
     "ema_halving_blocks": _sub("EMAPriceHalvingBlocks", scale.u64, 201_600),
-    "locked": _sub("SubnetLocked", scale.balance, 0.0),
-    "owner_cut_accrued": _sub("SubnetOwnerCutAccrued", scale.balance, 0.0),
-    "pending_root_alpha": _sub("PendingRootAlphaDivs", scale.balance, 0.0),
     "recycle_withheld": _sub("RecycleOrBurn", lambda b: b[0] == 1, False),  # enum: 0 Burn, 1 Recycle
     "identity": _sub("SubnetIdentitiesV3", scale.identity_v3, None, hasher="Blake2_128Concat"),
     "quote_weight": _swap("SwapBalancer", scale.perquintill, 0.5),
@@ -121,16 +117,11 @@ class Subnet:
     alpha_in_emission: float = 0.0
     alpha_out_emission: float = 0.0
     excess_tao: float = 0.0
-    root_sell_tao: float = 0.0
     emission_enabled: bool = True
     subtoken_enabled: bool = False
     registration_allowed: bool = True
-    tempo: int = 360
     mechanism: int = 0
     ema_halving_blocks: int = 201_600
-    locked: float = 0.0
-    owner_cut_accrued: float = 0.0
-    pending_root_alpha: float = 0.0
     recycle_withheld: bool = False
     identity: dict | None = None
     quote_weight: float = 0.5
@@ -190,7 +181,9 @@ class Snapshot:
     @classmethod
     def from_dict(cls, data: dict) -> "Snapshot":
         fields = dict(data)
-        fields["subnets"] = {int(n): Subnet(**s) for n, s in data["subnets"].items()}
+        known = {f.name for f in dataclass_fields(Subnet)}  # older snapshots may carry more
+        fields["subnets"] = {int(n): Subnet(**{k: v for k, v in s.items() if k in known})
+                             for n, s in data["subnets"].items()}
         return cls(**fields)
 
 

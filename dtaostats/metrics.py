@@ -42,7 +42,7 @@ def root_proportion(root_tao_weighted: float, issuance: float) -> float:
 
 def emission_split(s: Subnet) -> dict[str, float]:
     weights = (list(s.emission_weights) + [0.0] * 5)[:5]
-    return dict(zip(("burn", "recycle", "owner", "validator", "miner"), weights))
+    return dict(zip(("burn", "recycle", "owner", "validator", "miner"), weights, strict=True))
 
 
 def root_share(s: Subnet, root_prop: float) -> float:
