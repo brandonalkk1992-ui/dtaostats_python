@@ -85,26 +85,38 @@ def _state(s: Subnet) -> State:
     )
 
 
+def _normalized(values: dict[int, float]) -> dict[int, float] | None:
+    """The values scaled to sum to 1, or None when they sum to nothing."""
+    total = sum(values.values())
+    return {n: v / total for n, v in values.items()} if total > 0 else None
+
+
+def _hill_gate(shares: dict[int, float], theta: float, exponent: float) -> dict[int, float]:
+    """The emission gate: each share becomes s / (1 + (theta / s) ** h), renormalized."""
+    gated = {n: s / (1.0 + (theta / s) ** exponent) if s > 0 else 0.0 for n, s in shares.items()}
+    return _normalized(gated) or shares
+
+
+def _only_enabled(shares: dict[int, float], enabled: set[int]) -> dict[int, float]:
+    """Subnets with emission disabled get nothing; the others share what is left."""
+    kept = {n: v if n in enabled else 0.0 for n, v in shares.items()}
+    return _normalized(kept) or {n: 0.0 for n in shares}
+
+
 def emission_shares(states: list[State], theta: float, exponent: float) -> dict[int, float]:
-    """Share of the block's TAO emission per eligible subnet (runtime `get_shares`)."""
+    """Share of the block's TAO emission per eligible subnet (runtime `get_shares`):
+    moving-price shares, scaled by (1 - MinerBurned), through the gate, enabled subnets only."""
     eligible = [s for s in states if s.eligible]
-    total_ema = sum(s.ema for s in eligible)
-    if total_ema <= 0:
+    price_shares = _normalized({s.netuid: s.ema for s in eligible})
+    if price_shares is None:
         return {}
-    price_shares = {s.netuid: s.ema / total_ema for s in eligible}
     burned = {s.netuid: s.miner_burned for s in eligible}
-    weighted = {n: share * (1.0 - burned[n]) for n, share in price_shares.items()}
-    total = sum(weighted.values())
-    shares = {n: w / total for n, w in weighted.items()} if total > 0 else dict(price_shares)
+    shares = _normalized({n: p * (1.0 - burned[n]) for n, p in price_shares.items()}) or dict(price_shares)
     if theta > 0:
-        gated = {n: (s / (1.0 + (theta / s) ** exponent) if s > 0 else 0.0) for n, s in shares.items()}
-        total = sum(gated.values())
-        if total > 0:
-            shares = {n: g / total for n, g in gated.items()}
+        shares = _hill_gate(shares, theta, exponent)
     enabled = {s.netuid for s in eligible if s.emission_enabled}
     if len(enabled) < len(eligible):
-        total = sum(v for n, v in shares.items() if n in enabled)
-        shares = {n: (v / total if n in enabled and total > 0 else 0.0) for n, v in shares.items()}
+        shares = _only_enabled(shares, enabled)
     return shares
 
 
