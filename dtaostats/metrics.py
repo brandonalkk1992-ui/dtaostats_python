@@ -31,6 +31,15 @@ def block_emission(issuance: float) -> float:
     return 1.0 / (2 ** halvings)
 
 
+def halving_band(issuance: float) -> tuple[float, float, float]:
+    """(block emission, lowest issuance, issuance where it halves next): `block_emission` is
+    constant inside the band, so a simulation only recomputes it when issuance leaves it."""
+    if issuance >= TOTAL_SUPPLY:
+        return 0.0, TOTAL_SUPPLY, math.inf
+    halvings = math.floor(math.log2(1.0 / (1.0 - issuance / TOTAL_SUPPLY)))
+    return 1.0 / 2 ** halvings, TOTAL_SUPPLY * (1 - 2.0 ** -halvings), TOTAL_SUPPLY * (1 - 2.0 ** -(halvings + 1))
+
+
 def alpha_issuance(s: Subnet) -> float:
     return s.alpha_in + s.alpha_out + s.alpha_reservoir
 

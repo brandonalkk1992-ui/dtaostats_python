@@ -6,6 +6,8 @@ import os
 import signal
 import time
 import urllib.parse
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 from . import __version__, chain, output, simulate
@@ -30,6 +32,9 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="blocks between updates in loop mode (env DTAOSTATS_EVERY, default 10 = 2 minutes)")
     p.add_argument("--step", type=int, default=int(env("DTAOSTATS_STEP", "20")),
                    help="simulation step in blocks (env DTAOSTATS_STEP, default 20)")
+    p.add_argument("--workers", type=int, default=int(env("DTAOSTATS_WORKERS", "2")),
+                   help="processes for the two simulation scenarios; 1 runs them one after the other "
+                        "(env DTAOSTATS_WORKERS, default 2)")
     p.add_argument("--root-sells", action="store_true", default=env("DTAOSTATS_ROOT_SELLS", "") not in ("", "0"),
                    help="assume root dividends are sold on arrival, as before runtime v441 (env DTAOSTATS_ROOT_SELLS)")
     p.add_argument("--check", action="store_true",
@@ -44,13 +49,13 @@ def _host(url: str) -> str:
     return f"{parts.scheme}://{parts.hostname}" + (f":{parts.port}" if parts.port else "")
 
 
-def run_once(rpc: Rpc, out: Path, block: int | None, step: int, root_sells: bool = False) -> int:
+def run_once(rpc: Rpc, out: Path, block: int | None, step: int, root_sells: bool = False,
+             executor: ProcessPoolExecutor | None = None) -> int:
     rpc.stats = RpcStats()
     started = time.monotonic()
     snap = chain.fetch(rpc, block)
     fetched = time.monotonic()
-    base = simulate.simulate(snap, step=step, root_sells=root_sells)
-    selling = simulate.simulate(snap, step=step, miners_sell=True, root_sells=root_sells)
+    base, selling = simulate.scenarios(snap, step=step, root_sells=root_sells, executor=executor)
     simulated = time.monotonic()
     meta = {
         "generator": f"dtaostats-backend {__version__}",
@@ -100,8 +105,9 @@ def main(argv=None) -> int:
 
     if args.check:
         return 0 if check(rpc, args.block) else 1
+    executor = ProcessPoolExecutor(max_workers=2) if args.workers > 1 else None
     if args.block is not None or args.once:
-        run_once(rpc, args.out, args.block, args.step, args.root_sells)
+        run_once(rpc, args.out, args.block, args.step, args.root_sells, executor)
         return 0
 
     stopping = []
@@ -113,7 +119,10 @@ def main(argv=None) -> int:
         try:
             head, _ = chain.resolve_block(rpc, None)
             if last is None or head >= last + args.every:
-                last = run_once(rpc, args.out, head, args.step, args.root_sells)
+                last = run_once(rpc, args.out, head, args.step, args.root_sells, executor)
+        except BrokenProcessPool:  # a worker died (e.g. out of memory): start new ones
+            log.error("simulation worker died, restarting the workers")
+            executor = ProcessPoolExecutor(max_workers=2)
         except Exception as err:  # keep serving the last good files, retry next block
             log.error("update failed: %s", err, exc_info=log.isEnabledFor(logging.DEBUG))
         for _ in range(12):  # one block

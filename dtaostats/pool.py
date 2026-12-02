@@ -32,7 +32,7 @@ class Pool:
     def price(self) -> float:
         if self.alpha <= 0:
             return 0.0
-        return (self.w1 * self.tao) / (self.w2 * self.alpha)
+        return ((1.0 - self.w2) * self.tao) / (self.w2 * self.alpha)  # w1 inlined: hot path
 
     def sell_alpha(self, dx: float) -> float:
         """Swap dx alpha into the pool; returns the TAO paid out."""

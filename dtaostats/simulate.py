@@ -26,7 +26,7 @@ import time
 from dataclasses import dataclass, field
 
 from .chain import Snapshot, Subnet
-from .metrics import DEFAULT_VALIDATOR_SHARE, block_emission, emission_split
+from .metrics import DEFAULT_VALIDATOR_SHARE, block_emission, emission_split, halving_band
 from .pool import Pool
 
 log = logging.getLogger(__name__)
@@ -60,6 +60,7 @@ class State:
     yields: dict = field(default_factory=dict)  # day -> cumulative staker yield
     locked: dict = field(default_factory=dict)  # day -> TAO that stays in the pool if all stakers sell
     first_block: dict = field(default_factory=dict)  # per-block flows of the first block
+    emission_band: tuple = (0.0, 0.0, -1.0)  # (alpha per block, issuance range) from halving_band
 
 
 def _state(s: Subnet) -> State:
@@ -262,7 +263,9 @@ def simulate(snap: Snapshot, days=DEFAULT_HORIZONS, step: int = 20, miners_sell:
                 share = shares.get(st.netuid, 0.0)
                 tao_emission = tao_per_block * share * n
                 issuance = st.pool.alpha + st.alpha_out + st.reservoir_alpha
-                alpha_emission = block_emission(issuance) * n
+                if not st.emission_band[1] <= issuance < st.emission_band[2]:
+                    st.emission_band = halving_band(issuance)
+                alpha_emission = st.emission_band[0] * n
                 root_prop = root_weighted / (root_weighted + issuance) if root_weighted + issuance > 0 else 0.0
                 injected = _inject(st, tao_emission, root_prop * alpha_emission)
                 paid = _pay_alpha(st, alpha_emission, root_prop, root_paid, miners_sell, root_sells)
@@ -277,6 +280,18 @@ def simulate(snap: Snapshot, days=DEFAULT_HORIZONS, step: int = 20, miners_sell:
     log.debug("simulated %d blocks of %d subnets in steps of %d%s in %.2fs", horizon, len(states), step,
               " (miners sell)" if miners_sell else "", time.monotonic() - started)
     return {st.netuid: st for st in states}
+
+
+def scenarios(snap: Snapshot, days=DEFAULT_HORIZONS, step: int = 20, root_sells: bool = False,
+              executor=None) -> tuple[dict[int, State], dict[int, State]]:
+    """The two runs the output needs: everybody holds (yields, price drops) and miners sell
+    their incentive (the "est" columns). With an executor they run in two processes."""
+    args = (snap, tuple(days), step)
+    if executor is None:
+        return simulate(*args, root_sells=root_sells), simulate(*args, miners_sell=True, root_sells=root_sells)
+    holding = executor.submit(simulate, *args, False, root_sells)
+    selling = executor.submit(simulate, *args, True, root_sells)
+    return holding.result(), selling.result()
 
 
 def one_block(snap: Snapshot) -> dict[int, dict]:
