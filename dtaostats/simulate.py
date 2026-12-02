@@ -33,6 +33,7 @@ log = logging.getLogger(__name__)
 
 BLOCKS_PER_DAY = 7200
 GATE_INTERVAL = 360
+DEFAULT_HORIZONS = (1, 7, 28)  # days
 
 
 @dataclass
@@ -62,9 +63,10 @@ class State:
 
 
 def _state(s: Subnet) -> State:
+    pool = Pool(tao=s.tao_in, alpha=s.alpha_in, w2=s.quote_weight, fee=s.fee_rate)
     return State(
         netuid=s.netuid,
-        pool=Pool(tao=s.tao_in, alpha=s.alpha_in, w2=s.quote_weight, fee=s.fee_rate),
+        pool=pool,
         alpha_out=s.alpha_out,
         staked=s.alpha_staked,
         protocol=s.protocol_alpha,
@@ -78,6 +80,7 @@ def _state(s: Subnet) -> State:
         miner_burned=min(max(s.miner_burned, 0.0), 1.0),
         recycle_withheld=s.recycle_withheld,
         split=emission_split(s),
+        start_price=pool.price,
     )
 
 
@@ -130,15 +133,117 @@ def _burn_adjusted_shares(states: list[State]) -> dict[int, float]:
     return {n: w / total for n, w in weighted.items()} if total > 0 else {}
 
 
-def simulate(snap: Snapshot, days=(1, 7, 28), step: int = 20, miners_sell: bool = False,
+def _gate_bar(states: list[State], snap: Snapshot, theta: float, first: int, last: int) -> float:
+    """The gate bar for blocks first..last: recomputed when they cross a multiple of 360 blocks."""
+    if theta <= 0 or (first - 1) // GATE_INTERVAL != last // GATE_INTERVAL:
+        return gate_bar(_burn_adjusted_shares(states), snap.emission_bar_rank, snap.emission_bar_quantile) or theta
+    return theta
+
+
+def _inject(st: State, tao_emission: float, alpha_cap: float) -> tuple[float, float, float, float]:
+    """Pool injection: TAO plus price-neutral alpha, the alpha capped at `alpha_cap`; the TAO
+    over the cap buys alpha for the protocol (chain buy). Returns (tao_in, alpha_in, excess, bought)."""
+    pool = st.pool
+    price = pool.price
+    if not st.emission_enabled or tao_emission <= 0 or price <= 0:
+        return 0.0, 0.0, 0.0, 0.0
+    alpha_in = tao_emission / price
+    tao_in = tao_emission
+    if alpha_in > alpha_cap:
+        alpha_in = alpha_cap
+        tao_in = alpha_cap * price
+    excess = tao_emission - tao_in
+    bought = 0.0
+    if excess > 0:
+        fee, pool.fee = pool.fee, 0.0  # protocol buys pay no swap fee
+        bought = pool.buy_alpha(excess)
+        pool.fee = fee
+        st.protocol += bought
+        st.alpha_out += bought  # bought alpha leaves the pool for the protocol
+    added_tao, added_alpha = pool.add_liquidity(tao_in + st.reservoir_tao, alpha_in + st.reservoir_alpha)
+    st.reservoir_tao = tao_in + st.reservoir_tao - added_tao
+    st.reservoir_alpha = alpha_in + st.reservoir_alpha - added_alpha
+    return tao_in, alpha_in, excess, bought
+
+
+def _pay_alpha(st: State, alpha_emission: float, root_prop: float, root_paid: bool, miners_sell: bool,
+               root_sells: bool) -> tuple[float, float, float]:
+    """Split the alpha emission [burn, recycle, owner, validator, miner]; root's share comes off the
+    top of the validator slot. Returns (root_alpha, to_stakers, miner alpha withheld)."""
+    split = st.split
+    st.alpha_out += alpha_emission
+    st.alpha_out -= alpha_emission * split["recycle"]  # burn stays in alpha_out, recycle leaves it
+    validator_slot = alpha_emission * split["validator"]
+    root_alpha = min(alpha_emission * DEFAULT_VALIDATOR_SHARE * root_prop, validator_slot)
+    to_stakers = validator_slot - root_alpha
+    miner = alpha_emission * split["miner"]
+    withheld = miner * st.miner_burned
+    if st.recycle_withheld:
+        st.alpha_out -= withheld
+    paid = miner - withheld
+    if st.staked > 0:
+        st.staker_yield += to_stakers / st.staked
+    st.staked += alpha_emission * split["owner"] + to_stakers + paid
+    if not root_paid:
+        st.alpha_out -= root_alpha  # recycled
+    elif root_sells:
+        st.pool.sell_alpha(root_alpha)
+        st.alpha_out -= root_alpha  # sold alpha moves into the pool
+    else:
+        st.staked += root_alpha  # held in validator baskets as stake
+    if miners_sell and paid > 0:
+        st.pool.sell_alpha(paid)
+        st.staked -= paid
+        st.alpha_out -= paid
+    return root_alpha, to_stakers, withheld
+
+
+def _first_block(st: State, share: float, n: int, tao_emission: float, injected: tuple,
+                 alpha_emission: float, paid: tuple) -> dict:
+    """Per-block flows of the first step, for the output and the model check."""
+    tao_in, alpha_in, excess, bought = injected
+    root_alpha, to_stakers, withheld = paid
+    burned = alpha_emission * st.split["burn"] + (0.0 if st.recycle_withheld else withheld)
+    return {
+        "emission_share": share,
+        "tao_emission": tao_emission / n,
+        "tao_injected": tao_in / n,
+        "alpha_injected": alpha_in / n,
+        "chain_buy_tao": excess / n,
+        "chain_buy_alpha": bought / n,
+        "alpha_emission": alpha_emission / n,
+        "root_alpha": root_alpha / n,
+        "staker_alpha": to_stakers / n,
+        "miner_alpha_withheld": withheld / n,
+        "alpha_burned": burned / n,
+    }
+
+
+def _update_ema(states: list[State], moving_alpha: float, last: int, n: int) -> None:
+    """Moving prices after the coinbase, with the runtime's age-dependent smoothing."""
+    for st in states:
+        if st.first_emission is None:
+            continue
+        since_start = last - (st.first_emission - 1)
+        alpha = moving_alpha * since_start / (since_start + st.ema_halving)
+        target = min(st.pool.price, 1.0)
+        st.ema = target + (st.ema - target) * (1.0 - alpha) ** n
+
+
+def _checkpoint(states: list[State], day: int) -> None:
+    for st in states:
+        st.prices[day] = st.pool.price
+        st.yields[day] = st.staker_yield
+        st.locked[day] = st.pool.tao - st.pool.tao_out_for(st.staked)
+
+
+def simulate(snap: Snapshot, days=DEFAULT_HORIZONS, step: int = 20, miners_sell: bool = False,
              root_sells: bool = False, blocks: int | None = None) -> dict[int, State]:
     """Run the model for max(days) days (or `blocks` blocks), recording prices,
     yields and locked TAO at each of `days`. `root_sells` sells root dividends
     on arrival as before v441."""
     started = time.monotonic()
     states = [_state(s) for s in snap.started()]
-    for st in states:
-        st.start_price = st.pool.price
     root_weighted = snap.root_tao * snap.tao_weight
     theta = snap.emission_gate_bar
     tao_issuance = snap.total_issuance
@@ -148,106 +253,27 @@ def simulate(snap: Snapshot, days=(1, 7, 28), step: int = 20, miners_sell: bool 
     elapsed = 0
     while elapsed < horizon:
         n = min([step, horizon - elapsed] + [c - elapsed for c in checkpoints if c > elapsed])
-        first = block + 1
-        last = block + n
-
-        # 1. TAO emission shares (the gate bar is recomputed on multiples of 360 blocks)
-        if theta <= 0 or (first - 1) // GATE_INTERVAL != last // GATE_INTERVAL:
-            theta = gate_bar(_burn_adjusted_shares(states), snap.emission_bar_rank, snap.emission_bar_quantile) or theta
+        theta = _gate_bar(states, snap, theta, block + 1, block + n)
         shares = emission_shares(states, theta, snap.emission_gate_exponent)
         tao_per_block = block_emission(tao_issuance)
-        root_dividends_paid = sum(s.ema for s in states if s.eligible) > 1.0  # else recycled (runtime root sell flag)
-
+        root_paid = sum(s.ema for s in states if s.eligible) > 1.0  # else recycled (runtime root sell flag)
         for st in states:
-            if not st.eligible:
-                continue
-            pool = st.pool
-            issuance = pool.alpha + st.alpha_out + st.reservoir_alpha
-            alpha_emission = block_emission(issuance) * n
-            root_prop = root_weighted / (root_weighted + issuance) if root_weighted + issuance > 0 else 0.0
-            tao_emission = tao_per_block * shares.get(st.netuid, 0.0) * n
-            price = pool.price
-
-            # 2. pool injection, capped; the rest becomes a chain buy
-            tao_in = alpha_in = excess = bought = 0.0
-            if st.emission_enabled and tao_emission > 0 and price > 0:
-                alpha_in = tao_emission / price
-                cap = root_prop * alpha_emission
-                tao_in = tao_emission
-                if alpha_in > cap:
-                    alpha_in = cap
-                    tao_in = cap * price
-                excess = tao_emission - tao_in
-                if excess > 0:
-                    fee, pool.fee = pool.fee, 0.0  # protocol buys pay no swap fee
-                    bought = pool.buy_alpha(excess)
-                    pool.fee = fee
-                    st.protocol += bought
-                    st.alpha_out += bought  # bought alpha leaves the pool for the protocol
-                added_tao, added_alpha = pool.add_liquidity(tao_in + st.reservoir_tao, alpha_in + st.reservoir_alpha)
-                st.reservoir_tao = tao_in + st.reservoir_tao - added_tao
-                st.reservoir_alpha = alpha_in + st.reservoir_alpha - added_alpha
-
-            # 3. alpha emission to participants
-            split = st.split
-            st.alpha_out += alpha_emission
-            st.alpha_out -= alpha_emission * split["recycle"]  # burn stays in alpha_out, recycle leaves it
-            validator_slot = alpha_emission * split["validator"]
-            root_alpha = min(alpha_emission * DEFAULT_VALIDATOR_SHARE * root_prop, validator_slot)
-            to_stakers = validator_slot - root_alpha
-            miner = alpha_emission * split["miner"]
-            withheld = miner * st.miner_burned
-            if st.recycle_withheld:
-                st.alpha_out -= withheld
-            paid = miner - withheld
-            if st.staked > 0:
-                st.staker_yield += to_stakers / st.staked
-            st.staked += alpha_emission * split["owner"] + to_stakers + paid
-            if not root_dividends_paid:
-                st.alpha_out -= root_alpha  # recycled
-            elif root_sells:
-                pool.sell_alpha(root_alpha)
-                st.alpha_out -= root_alpha  # sold alpha moves into the pool
-            else:
-                st.staked += root_alpha  # held in validator baskets as stake
-            if miners_sell and paid > 0:
-                pool.sell_alpha(paid)
-                st.staked -= paid
-                st.alpha_out -= paid
-
-            if elapsed == 0:
-                st.first_block = {
-                    "emission_share": shares.get(st.netuid, 0.0),
-                    "tao_emission": tao_emission / n,
-                    "tao_injected": tao_in / n,
-                    "alpha_injected": alpha_in / n,
-                    "chain_buy_tao": excess / n,
-                    "chain_buy_alpha": bought / n,
-                    "alpha_emission": alpha_emission / n,
-                    "root_alpha": root_alpha / n,
-                    "staker_alpha": to_stakers / n,
-                    "miner_alpha_withheld": withheld / n,
-                    "alpha_burned": (alpha_emission * split["burn"] + (0.0 if st.recycle_withheld else withheld)) / n,
-                }
+            if st.eligible:
+                share = shares.get(st.netuid, 0.0)
+                tao_emission = tao_per_block * share * n
+                issuance = st.pool.alpha + st.alpha_out + st.reservoir_alpha
+                alpha_emission = block_emission(issuance) * n
+                root_prop = root_weighted / (root_weighted + issuance) if root_weighted + issuance > 0 else 0.0
+                injected = _inject(st, tao_emission, root_prop * alpha_emission)
+                paid = _pay_alpha(st, alpha_emission, root_prop, root_paid, miners_sell, root_sells)
+                if elapsed == 0:
+                    st.first_block = _first_block(st, share, n, tao_emission, injected, alpha_emission, paid)
         tao_issuance += tao_per_block * n
-
-        # 4. moving prices, updated after the coinbase like the runtime does
-        for st in states:
-            if st.first_emission is None:
-                continue
-            since_start = last - (st.first_emission - 1)
-            alpha = snap.moving_alpha * since_start / (since_start + st.ema_halving)
-            target = min(st.pool.price, 1.0)
-            st.ema = target + (st.ema - target) * (1.0 - alpha) ** n
-
-        block = last
+        _update_ema(states, snap.moving_alpha, block + n, n)
+        block += n
         elapsed += n
         if elapsed in checkpoints:
-            day = checkpoints[elapsed]
-            for st in states:
-                st.prices[day] = st.pool.price
-                st.yields[day] = st.staker_yield
-                st.locked[day] = st.pool.tao - st.pool.tao_out_for(st.staked)
+            _checkpoint(states, checkpoints[elapsed])
     log.debug("simulated %d blocks of %d subnets in steps of %d%s in %.2fs", horizon, len(states), step,
               " (miners sell)" if miners_sell else "", time.monotonic() - started)
     return {st.netuid: st for st in states}
