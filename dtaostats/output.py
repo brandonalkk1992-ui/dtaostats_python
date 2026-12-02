@@ -22,71 +22,80 @@ def _pct_change(start: float, end: float) -> float:
     return (start - end) / start * 100 if start > 0 else 0.0
 
 
+LEGACY_HORIZONS = (1, 7, 28)  # days that have fields of their own in the original files
+HORIZON_FIGURES = ("yield", "price_drop", "net_yield", "est_price_drop", "est_yield")
+
+
+def horizon_figures(base: State, selling: State) -> dict[int, dict[str, float]]:
+    """Per simulated horizon (days), in %: the staker yield, the price drop while everybody
+    holds and while miners sell, and the yields net of those drops."""
+    figures = {}
+    for days in sorted(base.prices):
+        stake = base.yields[days] * 100
+        drop = _pct_change(base.start_price, base.prices[days])
+        est_drop = _pct_change(selling.start_price, selling.prices[days])
+        figures[days] = {
+            "yield": stake,
+            "price_drop": drop,
+            "net_yield": ((1 + stake / 100) * (1 - drop / 100) - 1) * 100,
+            "est_price_drop": est_drop,
+            "est_yield": ((1 + stake / 100) * (1 - est_drop / 100) - 1) * 100,
+        }
+    return figures
+
+
+def _legacy_horizon_fields(h: dict[int, dict]) -> dict:
+    """The original field names, for those of the 1, 7 and 28 day horizons that were simulated."""
+    out = {}
+    if 1 in h:
+        out.update(yield_day_pct=h[1]["yield"], price_drop_day_pct=h[1]["price_drop"])
+    if 7 in h:
+        out.update(yield_week_pct=h[7]["yield"], price_drop_week_pct=h[7]["price_drop"])
+    if 28 in h:
+        out.update(yield_4week_pct=h[28]["yield"], price_drop_4week_pct=h[28]["price_drop"],
+                   net_yield_4week_pct=h[28]["net_yield"], est_price_drop_4week_pct=h[28]["est_price_drop"],
+                   est_yield_4week_pct=h[28]["est_yield"])
+    if h:
+        longest = max(h)
+        out["yield_year_pct"] = h[longest]["yield"] / longest * 365.25
+    return out
+
+
+def _flow_fields(flows: dict) -> dict:
+    keys = ("emission_share", "tao_emission", "tao_injected", "alpha_injected", "chain_buy_tao",
+            "alpha_emission", "root_alpha", "staker_alpha")
+    return {key: flows.get(key, 0.0) for key in keys}
+
+
 def subnet_record(snap: Snapshot, netuid: int, base: State, selling: State, rank: int | None) -> dict:
     s = snap.subnets[netuid]
     m = state_metrics(snap, s)
     price = m["trading_price"]
     split = emission_split(s)
-    drop = {d: _pct_change(base.start_price, base.prices[d]) for d in (1, 7, 28)}
-    est_drop = _pct_change(selling.start_price, selling.prices[28])
-    yields = {d: base.yields[d] * 100 for d in (1, 7, 28)}
-    year = yields[28] / 28 * 365.25
-    net = ((1 + yields[28] / 100) * (1 - drop[28] / 100) - 1) * 100
-    est = ((1 + yields[28] / 100) * (1 - est_drop / 100) - 1) * 100
-    flows = base.first_block
-    record = {
-        # fields of the original dtaostats.json, same meaning
-        "price": m["price"],
-        "trading_price": price,
-        "low_price": m["low_price"],
-        "tao_in": m["tao_in"],
-        "alpha_in": m["alpha_in"],
-        "alpha_out": m["alpha_out"],
-        "alpha_held": m["alpha_held"],
-        "alpha_burned": m["alpha_burned"],
-        "alpha_ratio": m["alpha_ratio"],
-        "tao_locked": m["tao_locked"],
-        "tao_dereg_excess": m["tao_dereg_excess"],
-        "liq_price": m["liq_price"],
-        "root_prop": m["root_prop"],
-        "yield_4wpct": est,
-        "burnpct": s.miner_burned * split["miner"],  # fraction of the subnet's alpha emission burned via miners
-        # added
+    h = horizon_figures(base, selling)
+    # fields of the original dtaostats.json, same meaning and order
+    original = {key: m[key] for key in ("price", "trading_price", "low_price", "tao_in", "alpha_in", "alpha_out",
+                                         "alpha_held", "alpha_burned", "alpha_ratio", "tao_locked",
+                                         "tao_dereg_excess", "liq_price", "root_prop")}
+    if 28 in h:
+        original["yield_4wpct"] = h[28]["est_yield"]
+    original["burnpct"] = s.miner_burned * split["miner"]  # share of the subnet's alpha emission burned via miners
+    added = {
         "name": s.name,
-        "moving_price": m["moving_price"],
-        "eq_price": m["eq_price"],
-        "alpha_staked": m["alpha_staked"],
-        "alpha_protocol": m["alpha_protocol"],
-        "registered_at": m["registered_at"],
-        "immunity_left_blocks": m["immunity_left_blocks"],
-        "dereg_unfavorable": m["dereg_unfavorable"],
+        **{key: m[key] for key in ("moving_price", "eq_price", "alpha_staked", "alpha_protocol", "registered_at",
+                                   "immunity_left_blocks", "dereg_unfavorable")},
         "dereg_rank": rank,
         "low_ratio_pct": 100 * m["low_price"] / price if price else 0.0,
         "alpha_burned_pct": 100 * m["alpha_burned"] / m["alpha_out"] if m["alpha_out"] else 0.0,
         "liq_ratio_pct": 100 * m["liq_price"] / price if price else 0.0,
-        "yield_day_pct": yields[1],
-        "yield_week_pct": yields[7],
-        "yield_4week_pct": yields[28],
-        "yield_year_pct": year,
-        "price_drop_day_pct": drop[1],
-        "price_drop_week_pct": drop[7],
-        "price_drop_4week_pct": drop[28],
-        "net_yield_4week_pct": net,
-        "est_price_drop_4week_pct": est_drop,
-        "est_yield_4week_pct": est,
+        **_legacy_horizon_fields(h),
+        # every simulated horizon, keyed by its number of days
+        **{f"{figure}_pct": {str(d): v[figure] for d, v in h.items()} for figure in HORIZON_FIGURES},
         "miner_burn_pct": 100 * s.miner_burned,
         "emission_split": split,
         "root_share": root_share(s, m["root_prop"]),
-        "emission_share": flows.get("emission_share", 0.0),
-        "tao_emission": flows.get("tao_emission", 0.0),
-        "tao_injected": flows.get("tao_injected", 0.0),
-        "alpha_injected": flows.get("alpha_injected", 0.0),
-        "chain_buy_tao": flows.get("chain_buy_tao", 0.0),
-        "alpha_emission": flows.get("alpha_emission", 0.0),
-        "root_alpha": flows.get("root_alpha", 0.0),
-        "staker_alpha": flows.get("staker_alpha", 0.0),
     }
-    return record
+    return {**original, **added, **_flow_fields(base.first_block)}
 
 
 def build(snap: Snapshot, base: dict[int, State], selling: dict[int, State], meta: dict) -> dict:
@@ -143,23 +152,42 @@ CSV_COLUMNS = [
 ]
 
 
+def csv_columns(doc: dict) -> list[tuple[str, object]]:
+    """The original columns, the new ones, then four per horizon outside 1/7/28 days."""
+    extra = []
+    for days in doc.get("meta", {}).get("simulation", {}).get("days", []):
+        if days not in LEGACY_HORIZONS:
+            key = str(days)
+            extra += [(f"yield_per_{days}d%", ("yield_pct", key)), (f"price_drop_{days}d%", ("price_drop_pct", key)),
+                      (f"net_yield_per_{days}d%", ("net_yield_pct", key)), (f"est_yield_per_{days}d%", ("est_yield_pct", key))]
+    return CSV_COLUMNS + extra
+
+
+def _cell(name: str, value):
+    if isinstance(value, bool):
+        return "True" if value else "False"
+    if isinstance(value, float) and name.endswith("%"):
+        return f"{value:.4f}"
+    return "" if value is None else value
+
+
 def to_csv(doc: dict) -> str:
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
-    writer.writerow([name for name, _ in CSV_COLUMNS])
+    columns = csv_columns(doc)
+    writer.writerow([name for name, _ in columns])
     for key, record in doc.items():
         if not key.startswith("sn"):
             continue
         row = []
-        for name, field in CSV_COLUMNS:
-            value = key[2:] if field is None else record.get(field)
-            if isinstance(value, bool):
-                value = "True" if value else "False"
-            elif isinstance(value, float) and name.endswith("%"):
-                value = f"{value:.4f}"
-            elif value is None:
-                value = ""
-            row.append(value)
+        for name, field in columns:
+            if field is None:
+                value = key[2:]
+            elif isinstance(field, tuple):
+                value = (record.get(field[0]) or {}).get(field[1])
+            else:
+                value = record.get(field)
+            row.append(_cell(name, value))
         writer.writerow(row)
     return out.getvalue()
 

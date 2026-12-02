@@ -19,6 +19,17 @@ log = logging.getLogger("dtaostats")
 DEFAULT_URL = "wss://entrypoint-finney.opentensor.ai:443"
 
 
+def horizons(text: str) -> tuple[int, ...]:
+    """'1,7,28' -> (1, 7, 28): whole days, at least 1."""
+    try:
+        days = sorted({int(part) for part in text.replace(" ", "").split(",") if part})
+    except ValueError:
+        days = []
+    if not days or days[0] < 1:
+        raise argparse.ArgumentTypeError(f"horizons are whole days of at least 1, like 1,7,28 (got {text!r})")
+    return tuple(days)
+
+
 def parse_args(argv=None) -> argparse.Namespace:
     env = os.environ.get
     p = argparse.ArgumentParser(prog="dtaostats", description="Compute dtaostats.json and dtaostats.csv from a subtensor node.")
@@ -30,6 +41,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--once", action="store_true", help="compute for the latest finalized block and exit")
     p.add_argument("--every", type=int, default=int(env("DTAOSTATS_EVERY", "10")),
                    help="blocks between updates in loop mode (env DTAOSTATS_EVERY, default 10 = 2 minutes)")
+    p.add_argument("--horizons", type=horizons, default=env("DTAOSTATS_HORIZONS", "1,7,28"),
+                   help="simulated horizons in days (env DTAOSTATS_HORIZONS, default 1,7,28; the original "
+                        "dtaostats fields such as yield_4wpct need 1, 7 and 28)")
     p.add_argument("--step", type=int, default=int(env("DTAOSTATS_STEP", "20")),
                    help="simulation step in blocks (env DTAOSTATS_STEP, default 20)")
     p.add_argument("--workers", type=int, default=int(env("DTAOSTATS_WORKERS", "2")),
@@ -50,17 +64,17 @@ def _host(url: str) -> str:
 
 
 def run_once(rpc: Rpc, out: Path, block: int | None, step: int, root_sells: bool = False,
-             executor: ProcessPoolExecutor | None = None) -> int:
+             executor: ProcessPoolExecutor | None = None, days=simulate.DEFAULT_HORIZONS) -> int:
     rpc.stats = RpcStats()
     started = time.monotonic()
     snap = chain.fetch(rpc, block)
     fetched = time.monotonic()
-    base, selling = simulate.scenarios(snap, step=step, root_sells=root_sells, executor=executor)
+    base, selling = simulate.scenarios(snap, days=days, step=step, root_sells=root_sells, executor=executor)
     simulated = time.monotonic()
     meta = {
         "generator": f"dtaostats-backend {__version__}",
         "tao_block_emission": block_emission(snap.total_issuance),
-        "simulation": {"days": 28, "step_blocks": step, "trading": False, "root_sells": root_sells},
+        "simulation": {"days": list(days), "step_blocks": step, "trading": False, "root_sells": root_sells},
         "seconds": {"chain": round(fetched - started, 3), "simulation": round(simulated - fetched, 3)},
         "rpc": {"requests": rpc.stats.requests, "calls": rpc.stats.calls, "bytes": rpc.stats.bytes_received},
     }
@@ -107,7 +121,7 @@ def main(argv=None) -> int:
         return 0 if check(rpc, args.block) else 1
     executor = ProcessPoolExecutor(max_workers=2) if args.workers > 1 else None
     if args.block is not None or args.once:
-        run_once(rpc, args.out, args.block, args.step, args.root_sells, executor)
+        run_once(rpc, args.out, args.block, args.step, args.root_sells, executor, args.horizons)
         return 0
 
     stopping = []
@@ -119,7 +133,7 @@ def main(argv=None) -> int:
         try:
             head, _ = chain.resolve_block(rpc, None)
             if last is None or head >= last + args.every:
-                last = run_once(rpc, args.out, head, args.step, args.root_sells, executor)
+                last = run_once(rpc, args.out, head, args.step, args.root_sells, executor, args.horizons)
         except BrokenProcessPool:  # a worker died (e.g. out of memory): start new ones
             log.error("simulation worker died, restarting the workers")
             executor = ProcessPoolExecutor(max_workers=2)
