@@ -205,15 +205,20 @@ def _checkpoint(states: list[State], day: int) -> None:
         st.locked[day] = st.pool.tao - st.pool.tao_out_for(st.staked)
 
 
+def _network(snap: Snapshot, scenario: Scenario) -> Network:
+    states = initial_states(snap)
+    return Network(snap, scenario, states, {st.netuid: st for st in states}, snap.emission_gate_bar,
+                   snap.total_issuance, snap.block, snap.root_tao * snap.tao_weight,
+                   [st for st in states if st.gamma_shares])
+
+
 def simulate(snap: Snapshot, days=DEFAULT_HORIZONS, step: int = 20, scenario: Scenario = ROOT_SELLS,
              blocks: int | None = None) -> dict[int, State]:
     """Run the model for max(days) days (or `blocks` blocks), recording prices, yields and
     locked TAO at each of `days`."""
     started = time.monotonic()
-    states = initial_states(snap)
-    net = Network(snap, scenario, states, {st.netuid: st for st in states}, snap.emission_gate_bar,
-                  snap.total_issuance, snap.block, snap.root_tao * snap.tao_weight,
-                  [st for st in states if st.gamma_shares])
+    net = _network(snap, scenario)
+    states = net.states
     horizon = blocks if blocks is not None else max(days) * BLOCKS_PER_DAY
     checkpoints = {d * BLOCKS_PER_DAY: d for d in days if d * BLOCKS_PER_DAY <= horizon}
     elapsed = 0
