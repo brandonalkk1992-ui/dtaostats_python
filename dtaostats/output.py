@@ -15,7 +15,8 @@ from pathlib import Path
 
 from .chain import Snapshot
 from .metrics import dereg_ranks, emission_split, root_share, state_metrics
-from .simulate import BLOCKS_PER_DAY, State
+from .simulate import BLOCKS_PER_DAY
+from .state import State
 
 
 def _pct_change(start: float, end: float) -> float:
@@ -109,15 +110,18 @@ def build(snap: Snapshot, base: dict[int, State], selling: dict[int, State], met
     def per_block(key: str) -> float:
         return sum(r[key] for r in subnets.values())
 
-    burned_tao = sum(base[n].first_block.get("alpha_burned", 0.0) * r["trading_price"] for n, r in subnets.items())
+    def tao_value(flow: str) -> float:
+        """An alpha flow of every subnet's next block, valued at the current prices."""
+        return sum(base[n].first_block.get(flow, 0.0) * r["trading_price"] for n, r in subnets.items())
+
     locked_now = sum(r["tao_locked"] for r in subnets.values())
     locked_day = sum(base[n].locked.get(1, r["tao_locked"]) for n, r in subnets.items())
     doc["summary"] = {
         "emission_per_block": meta["tao_block_emission"],
         "injected_per_block": per_block("tao_injected"),
         "chain_buys_per_block": per_block("chain_buy_tao"),
-        "root_selling_per_block": 0.0,  # root dividends are kept in validator baskets (runtime v441)
-        "burned_per_block": burned_tao,
+        "root_selling_per_block": tao_value("root_alpha_sold"),
+        "burned_per_block": tao_value("alpha_burned"),
         "locked_increase_per_block": (locked_day - locked_now) / BLOCKS_PER_DAY,
         "subnets_with_emission": sum(1 for r in subnets.values() if r["emission_share"] > 1e-4),
         "emission_gate_bar": snap.emission_gate_bar,

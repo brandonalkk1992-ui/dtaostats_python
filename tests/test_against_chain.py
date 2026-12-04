@@ -88,7 +88,7 @@ class EmissionModelTest(unittest.TestCase):
                 self.assertEqual(flow["share"], 0.0)
 
     def test_simulation(self):
-        result = simulate.simulate(SNAPSHOT, step=60)
+        result = simulate.simulate(SNAPSHOT, step=60, scenario=simulate.Scenario(root_selling=0.0))
         coldev = result[72]  # burns all miner emission: no TAO emission, so no price change
         self.assertAlmostEqual(coldev.prices[28], coldev.start_price, places=12)
         # 47% validator share minus root's 0.41 x root_prop, over alpha staked
@@ -97,6 +97,24 @@ class EmissionModelTest(unittest.TestCase):
         top = max(result.values(), key=lambda s: s.first_block["emission_share"])
         self.assertLess(top.prices[28], top.start_price * 2)
         self.assertGreater(top.prices[28], top.start_price)  # chain buys lift the price
+
+    def test_root_selling_lowers_prices_in_proportion(self):
+        drops = []
+        for selling in (0.0, 0.5, 1.0):
+            result = simulate.simulate(SNAPSHOT, days=(1,), scenario=simulate.Scenario(root_selling=selling))
+            drops.append(1 - result[64].prices[1] / result[64].start_price)
+        self.assertLess(drops[0], drops[1])
+        self.assertLess(drops[1], drops[2])
+        self.assertAlmostEqual(drops[1] - drops[0], drops[2] - drops[1], delta=1e-5)
+
+    def test_claims_pay_no_swap_fee(self):
+        """Root's dividends leave the pool as in a fee-free sale: the summary counts all of them."""
+        result = simulate.simulate(SNAPSHOT, days=(), step=1, blocks=1)
+        flows = result[64].first_block
+        self.assertGreater(flows["root_alpha"], 0)
+        self.assertEqual(flows["root_alpha_sold"], flows["root_alpha"])
+        kept = simulate.simulate(SNAPSHOT, days=(), step=1, blocks=1, scenario=simulate.Scenario(root_selling=0.0))
+        self.assertEqual(kept[64].first_block["root_alpha_sold"], 0.0)
 
 
 if __name__ == "__main__":

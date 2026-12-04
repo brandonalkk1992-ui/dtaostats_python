@@ -32,6 +32,17 @@ def horizons(text: str) -> tuple[int, ...]:
     return tuple(days)
 
 
+def share(text: str) -> float:
+    """'0.5' -> 0.5: a share from 0 to 1."""
+    try:
+        value = float(text)
+    except ValueError:
+        value = -1.0
+    if not 0.0 <= value <= 1.0:
+        raise argparse.ArgumentTypeError(f"a share is a number from 0 to 1 (got {text!r})")
+    return value
+
+
 def parse_args(argv=None) -> argparse.Namespace:
     env = os.environ.get
     p = argparse.ArgumentParser(prog="dtaostats", description="Compute dtaostats.json and dtaostats.csv from a subtensor node.")
@@ -54,8 +65,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--workers", type=int, default=int(env("DTAOSTATS_WORKERS", "2")),
                    help="processes for the two simulation scenarios; 1 runs them one after the other "
                         "(env DTAOSTATS_WORKERS, default 2)")
-    p.add_argument("--root-sells", action="store_true", default=env("DTAOSTATS_ROOT_SELLS", "") not in ("", "0"),
-                   help="assume root dividends are sold on arrival, as before runtime v441 (env DTAOSTATS_ROOT_SELLS)")
+    p.add_argument("--root-selling", type=share, default=env("DTAOSTATS_ROOT_SELLING", "1"),
+                   help="share of root's dividends sold as they are paid: 1 = all, as dtaostats.io assumes; "
+                        "0 = never claimed (env DTAOSTATS_ROOT_SELLING, default 1)")
     p.add_argument("--check", action="store_true",
                    help="check the emission model against the chain: model block B+1 from block B and compare")
     p.add_argument("--log-level", default=env("LOG_LEVEL", "INFO"), help="DEBUG, INFO, WARNING (env LOG_LEVEL)")
@@ -68,25 +80,26 @@ def _host(url: str) -> str:
     return f"{parts.scheme}://{parts.hostname}" + (f":{parts.port}" if parts.port else "")
 
 
-def run_once(rpc: Rpc, out: Path, block: int | None, step: int, root_sells: bool = False,
-             executor: ProcessPoolExecutor | None = None, days=simulate.DEFAULT_HORIZONS, keep: int = 0) -> int:
+def run_once(rpc: Rpc, args: argparse.Namespace, block: int | None, executor: ProcessPoolExecutor | None) -> int:
+    """Read one block (the latest finalized one for None), simulate and write the files."""
     rpc.stats = RpcStats()
     started = time.monotonic()
     snap = chain.fetch(rpc, block)
     fetched = time.monotonic()
-    base, selling = simulate.scenarios(snap, days=days, step=step, root_sells=root_sells, executor=executor)
+    base, selling = simulate.scenarios(snap, args.horizons, args.step, args.root_selling, executor)
     simulated = time.monotonic()
     meta = {
         "generator": f"dtaostats-backend {__version__}",
         "tao_block_emission": block_emission(snap.total_issuance),
-        "simulation": {"days": list(days), "step_blocks": step, "trading": False, "root_sells": root_sells},
+        "simulation": {"days": list(args.horizons), "step_blocks": args.step, "trading": False,
+                       "root_selling": args.root_selling},
         "seconds": {"chain": round(fetched - started, 3), "simulation": round(simulated - fetched, 3)},
         "rpc": {"requests": rpc.stats.requests, "calls": rpc.stats.calls, "bytes": rpc.stats.bytes_received},
     }
     doc = output.build(snap, base, selling, meta)
-    paths = output.write(doc, out)
-    if keep > 0:
-        paths.append(output.keep_history(doc, out / "blocks", keep))
+    paths = output.write(doc, args.out)
+    if args.keep > 0:
+        paths.append(output.keep_history(doc, args.out / "blocks", args.keep))
     log.info("block %d: %d subnets | chain %.1fs (%s) | simulation %.1fs | wrote %s",
              snap.block, len(base), fetched - started, rpc.stats.summary(), simulated - fetched,
              ", ".join(str(p) for p in paths))
@@ -128,7 +141,7 @@ def main(argv=None) -> int:
         return 0 if check(rpc, args.block) else 1
     executor = ProcessPoolExecutor(max_workers=2) if args.workers > 1 else None
     if args.block is not None or args.once:
-        run_once(rpc, args.out, args.block, args.step, args.root_sells, executor, args.horizons, args.keep)
+        run_once(rpc, args, args.block, executor)
         return 0
     follow(rpc, args, executor)
     return 0
@@ -170,7 +183,7 @@ def follow(rpc: Rpc, args: argparse.Namespace, executor: ProcessPoolExecutor | N
             if due:
                 seen_at = time.monotonic()
             for block in due:
-                last = run_once(rpc, args.out, block, args.step, args.root_sells, executor, args.horizons, args.keep)
+                last = run_once(rpc, args, block, executor)
         except BrokenProcessPool:  # a worker died (e.g. out of memory): start new ones
             log.error("simulation worker died, restarting the workers")
             executor = ProcessPoolExecutor(max_workers=2)
