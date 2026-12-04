@@ -83,8 +83,8 @@ this output (for example mount `./data` as the frontend's `/srv/data`).
   where miners sell too are independent, so they run side by side and an
   update takes ~4 s instead of ~7 s.
 - **Floats and a step of 20 blocks, not the runtime's fixed point every
-  block.** That is what makes a 28-day run take 3 s instead of minutes, so
-  every block can get its own files. The price paid is small: `--check` shows
+  block.** That is what makes a 28-day run take 3 s instead of most of a
+  minute, so every block can get its own files. The price paid is small: `--check` shows
   the per-block flows agree with the chain to ~1e-9 τ, and stepping every
   block instead (`--step 1`, 49 s) moves no subnet's 1, 7 or 28-day price
   change by more than 0.005 percentage points. The current site also runs
