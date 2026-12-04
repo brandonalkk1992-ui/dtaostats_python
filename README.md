@@ -104,6 +104,10 @@ this output (for example mount `./data` as the frontend's `/srv/data`).
 - **Horizons are settings.** 1, 7 and 28 days by default, and the original
   field names stay for those; other horizons get fields keyed by their number
   of days, so that a name never says "week" for something else.
+- **Not root for longer than needed.** The container starts as root so that
+  it can write to whatever `./data` is, then continues as the owner of that
+  directory: the files belong to the user who cloned the repository, and no
+  process keeps running as root.
 - **Fail safe.** Files are replaced atomically, so readers never see a
   half-written file; when an update fails (node down, timeout) the last good
   files stay and the next block retries.
@@ -264,10 +268,14 @@ tests/          unittest suites; fixtures captured at block 9631448
 
 ## Logs
 
-One line per update:
+The settings once at the start, then one line per update:
 
 ```
-2026-12-04T01:16:26Z INFO block 9645231: 131 subnets | chain 1.0s (1 requests, 1 calls, 0.48 MB, 0.95s) | simulation 2.8s | wrote /data/dtaostats.json, /data/dtaostats.csv
+2026-12-04T01:23:01Z INFO dtaostats-backend 1.1.0, node wss://entrypoint-finney.opentensor.ai:443
+2026-12-04T01:23:01Z INFO running as uid 1000, the owner of /data
+2026-12-04T01:23:01Z INFO simulating 1, 7, 28 days in steps of 20 blocks, root sells 100% of its dividends
+2026-12-04T01:23:01Z INFO updating /data every block
+2026-12-04T01:23:18Z INFO block 9645265: 131 subnets | chain 1.0s (1 requests, 1 calls, 0.48 MB, 0.95s) | simulation 2.8s | wrote /data/dtaostats.json, /data/dtaostats.csv
 ```
 
 Node errors are logged with the retry, blocks skipped after a long stall with

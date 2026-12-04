@@ -5,7 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from dtaostats import output
+from unittest import mock
+
+from dtaostats import output, service
 from dtaostats.service import MAX_CATCH_UP, due_blocks, parse_args
 
 
@@ -27,6 +29,36 @@ class ScheduleTest(unittest.TestCase):
     def test_defaults_follow_every_block(self):
         args = parse_args([])
         self.assertEqual((args.every, args.keep, args.horizons), (1, 0, (1, 7, 28)))
+
+
+class SettingsTest(unittest.TestCase):
+    def test_root_selling_is_a_share(self):
+        self.assertEqual(parse_args([]).root_selling, 1.0)
+        self.assertEqual(parse_args(["--root-selling", "0.82"]).root_selling, 0.82)
+        with mock.patch.dict("os.environ", {"DTAOSTATS_ROOT_SELLING": "0"}):
+            self.assertEqual(parse_args([]).root_selling, 0.0)
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            parse_args(["--root-selling", "1.5"])
+
+
+class DropRootTest(unittest.TestCase):
+    def run_as(self, euid, owner):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(
+                service.os, geteuid=lambda: euid, setgroups=mock.DEFAULT, setgid=mock.DEFAULT,
+                setuid=mock.DEFAULT) as calls, mock.patch.object(Path, "stat") as stat:
+            stat.return_value = mock.Mock(st_uid=owner[0], st_gid=owner[1], st_mode=0o040755)
+            service.drop_root(Path(tmp))
+            return calls
+
+    def test_root_continues_as_the_owner_of_the_output_directory(self):
+        calls = self.run_as(0, (1000, 1001))
+        calls["setgroups"].assert_called_once_with([])
+        calls["setgid"].assert_called_once_with(1001)
+        calls["setuid"].assert_called_once_with(1000)
+
+    def test_nothing_changes_for_a_root_owned_directory_or_another_user(self):
+        for euid, owner in ((0, (0, 0)), (1000, (1000, 1000))):
+            self.assertFalse(self.run_as(euid, owner)["setuid"].called)
 
 
 class HistoryTest(unittest.TestCase):

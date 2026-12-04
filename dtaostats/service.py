@@ -136,6 +136,22 @@ def check(rpc: Rpc, block: int | None) -> bool:
     return ok
 
 
+def drop_root(directory: Path) -> None:
+    """Started as root (the container's default), continue as the owner of the output
+    directory: the files then belong to whoever owns ./data, and nothing keeps running as
+    root. A directory owned by root leaves things as they are."""
+    if os.geteuid() != 0:
+        return
+    directory.mkdir(parents=True, exist_ok=True)
+    owner = directory.stat()
+    if owner.st_uid == 0:
+        return
+    os.setgroups([])
+    os.setgid(owner.st_gid)
+    os.setuid(owner.st_uid)
+    log.info("running as uid %d, the owner of %s", owner.st_uid, directory)
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
     logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(message)s",
@@ -146,6 +162,9 @@ def main(argv=None) -> int:
 
     if args.check:
         return 0 if check(rpc, args.block) else 1
+    drop_root(args.out)
+    log.info("simulating %s days in steps of %d blocks, root sells %.0f%% of its dividends",
+             ", ".join(map(str, args.horizons)), args.step, 100 * args.root_selling)
     executor = ProcessPoolExecutor(max_workers=2) if args.workers > 1 else None
     if args.block is not None or args.once:
         publish(read(rpc, block=args.block), args, executor)
