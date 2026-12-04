@@ -11,7 +11,7 @@ block step (runtime spec 498) without any trading.
   files for each finalized block: about 1 s to read the chain and 3 s to
   simulate, a third of a 12-second block.
 - **Light on the node.** One request per block, a single
-  `state_queryStorageAt` of ~4,300 storage values (0.5 MB), plus a one-line
+  `state_queryStorageAt` of ~3,600 storage values (0.4 MB), plus a one-line
   poll for the finalized head. No per-hotkey scans.
 - **Checked against the chain.** `--check` replays one block with the model
   and compares every subnet's emission, injection and chain buy with what the
@@ -271,12 +271,12 @@ tests/          unittest suites; fixtures captured at block 9631448
 The settings once at the start, then one line per update:
 
 ```
-2026-12-04T01:23:01Z INFO dtaostats-backend 1.1.0, node wss://entrypoint-finney.opentensor.ai:443
-2026-12-04T01:23:01Z INFO running as uid 1000, the owner of /data
-2026-12-04T01:23:01Z INFO simulating 1, 7, 28 days in steps of 20 blocks, root sells 100% of its dividends
-2026-12-04T01:23:01Z INFO updating /data every block
-2026-12-04T01:23:06Z INFO block 9645264: 131 subnets | chain 1.3s (2 requests, 2 calls, 0.49 MB, 1.21s) | simulation 2.8s | wrote /data/dtaostats.json, /data/dtaostats.csv
-2026-12-04T01:23:18Z INFO block 9645265: 131 subnets | chain 1.0s (1 request, 1 call, 0.48 MB, 0.95s) | simulation 2.8s | wrote /data/dtaostats.json, /data/dtaostats.csv
+2026-12-04T01:31:04Z INFO dtaostats-backend 1.1.0, node wss://entrypoint-finney.opentensor.ai:443
+2026-12-04T01:31:04Z INFO running as uid 1000, the owner of /data
+2026-12-04T01:31:04Z INFO simulating 1, 7, 28 days in steps of 20 blocks, root sells 100% of its dividends
+2026-12-04T01:31:04Z INFO updating /data every block
+2026-12-04T01:31:08Z INFO block 9645305: 131 subnets | chain 1.1s (2 requests, 2 calls, 0.42 MB, 1.07s) | simulation 2.7s | wrote /data/dtaostats.json, /data/dtaostats.csv
+2026-12-04T01:31:19Z INFO block 9645306: 131 subnets | chain 0.9s (1 request, 1 call, 0.41 MB, 0.84s) | simulation 2.7s | wrote /data/dtaostats.json, /data/dtaostats.csv
 ```
 
 The first update also lists the subnets, hence its second request.

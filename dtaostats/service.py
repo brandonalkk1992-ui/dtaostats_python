@@ -113,11 +113,11 @@ def publish(reading: tuple, args: argparse.Namespace, executor: ProcessPoolExecu
 def check(rpc: Rpc, block: int | None) -> bool:
     """Model block B+1 from the state at block B and compare with what the chain recorded."""
     if block is None:
-        after = chain.fetch(rpc)
+        after = chain.fetch(rpc, recorded=True)
         before = chain.fetch(rpc, after.block - 1, netuids=list(after.subnets))
     else:
         before = chain.fetch(rpc, block)
-        after = chain.fetch(rpc, block + 1, netuids=list(before.subnets))
+        after = chain.fetch(rpc, block + 1, netuids=list(before.subnets), recorded=True)
     flows = simulate.one_block(before)
     fields = {"tao_in": "tao_in_emission", "alpha_in": "alpha_in_emission",
               "excess_tao": "excess_tao", "alpha_out": "alpha_out_emission"}

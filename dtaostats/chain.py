@@ -64,15 +64,10 @@ SUBNET_ITEMS: dict[str, Item] = {
     "alpha_staked": _sub("TotalAlphaStaked", scale.balance, 0.0),
     "protocol_alpha": _sub("SubnetProtocolAlpha", scale.balance, 0.0),
     "moving_price": _sub("SubnetMovingPrice", scale.i96f32, 0.0),
-    "root_prop": _sub("RootProp", scale.u96f32, 0.0),
     "registered_at": _sub("NetworkRegisteredAt", scale.u64, 0),
     "first_emission_block": _sub("FirstEmissionBlockNumber", scale.u64, None),
     "emission_weights": _sub("SubnetEmissionWeights", scale.u64_fractions, LEGACY_EMISSION_WEIGHTS),
     "miner_burned": _sub("MinerBurned", scale.u96f32, 0.0),
-    "tao_in_emission": _sub("SubnetTaoInEmission", scale.balance, 0.0),
-    "alpha_in_emission": _sub("SubnetAlphaInEmission", scale.balance, 0.0),
-    "alpha_out_emission": _sub("SubnetAlphaOutEmission", scale.balance, 0.0),
-    "excess_tao": _sub("SubnetExcessTao", scale.balance, 0.0),
     "emission_enabled": _sub("SubnetEmissionEnabled", scale.boolean, True),
     "subtoken_enabled": _sub("SubtokenEnabled", scale.boolean, False),
     "registration_allowed": _sub("NetworkRegistrationAllowed", scale.boolean, True),
@@ -89,6 +84,15 @@ SUBNET_ITEMS: dict[str, Item] = {
     "tao_reservoir": _swap("BalancerTaoReservoir", scale.balance, 0.0),
     "alpha_reservoir": _swap("BalancerAlphaReservoir", scale.balance, 0.0),
     "fee_rate": _swap("FeeRate", lambda b: scale.u16(b) / 65535, 33 / 65535),
+}
+
+# What the chain recorded for the block's own emission. The statistics do not need it, so it
+# is read only to check the model against the chain (`fetch(..., recorded=True)`).
+RECORDED_ITEMS: dict[str, Item] = {
+    "tao_in_emission": _sub("SubnetTaoInEmission", scale.balance, 0.0),
+    "alpha_in_emission": _sub("SubnetAlphaInEmission", scale.balance, 0.0),
+    "alpha_out_emission": _sub("SubnetAlphaOutEmission", scale.balance, 0.0),
+    "excess_tao": _sub("SubnetExcessTao", scale.balance, 0.0),
 }
 
 # Network-wide values, attribute name -> item.
@@ -111,7 +115,7 @@ GLOBAL_ITEMS: dict[str, Item] = {
 
 NETWORKS_ADDED = _sub("NetworksAdded", scale.boolean, False)
 TOTAL_NETWORKS = _value("TotalNetworks", scale.u16, 0)
-QUERY_CHUNK = 5000  # keys per state_queryStorageAt call; a block is about 4,300 keys
+QUERY_CHUNK = 5000  # keys per state_queryStorageAt call; a block is about 3,600 keys
 
 
 @dataclass
@@ -123,7 +127,6 @@ class Subnet:
     alpha_staked: float = 0.0
     protocol_alpha: float = 0.0
     moving_price: float = 0.0
-    root_prop: float = 0.0
     registered_at: int = 0
     first_emission_block: int | None = None
     emission_weights: list = field(default_factory=lambda: list(LEGACY_EMISSION_WEIGHTS))
@@ -245,11 +248,11 @@ def list_netuids(rpc: Rpc, block_hash: str) -> list[int]:
     return sorted(int.from_bytes(scale.from_hex(k)[32:34], "little") for k in keys)
 
 
-def _read(rpc: Rpc, netuids: list[int], block_hash: str) -> tuple[dict[str, str | None], bool]:
-    """Every item of the listed subnets and the network-wide values in one request, and
+def _read(rpc: Rpc, netuids: list[int], block_hash: str, items: dict[str, Item]) -> tuple[dict[str, str | None], bool]:
+    """The given items of the listed subnets and the network-wide values in one request, and
     whether the list is still the chain's: no subnet added or removed since it was taken."""
     listed = [NETWORKS_ADDED.key(netuid) for netuid in netuids]
-    keys = [item.key(netuid) for netuid in netuids for item in SUBNET_ITEMS.values()]
+    keys = [item.key(netuid) for netuid in netuids for item in items.values()]
     keys += [item.key() for item in GLOBAL_ITEMS.values()] + listed + [TOTAL_NETWORKS.key()]
     values = _query(rpc, keys, block_hash)
     current = (_decode(TOTAL_NETWORKS, values.get(TOTAL_NETWORKS.key())) == len(netuids)
@@ -258,20 +261,22 @@ def _read(rpc: Rpc, netuids: list[int], block_hash: str) -> tuple[dict[str, str 
 
 
 def fetch(rpc: Rpc, block: int | None = None, block_hash: str | None = None,
-          netuids: list[int] | None = None) -> Snapshot:
+          netuids: list[int] | None = None, recorded: bool = False) -> Snapshot:
     """The state at `block_hash`, else at block number `block`, else at the latest finalized
-    block. `netuids` is the subnet list of an earlier snapshot (see the module text)."""
+    block. `netuids` is the subnet list of an earlier snapshot (see the module text);
+    `recorded` also reads what the chain recorded for the block's own emission."""
     started = time.monotonic()
     block_hash = block_hash or hash_of(rpc, block)
-    values, current = _read(rpc, netuids, block_hash) if netuids else ({}, False)
+    items = SUBNET_ITEMS | RECORDED_ITEMS if recorded else SUBNET_ITEMS
+    values, current = _read(rpc, netuids, block_hash, items) if netuids else ({}, False)
     if not current:
         netuids = list_netuids(rpc, block_hash)
-        values, _ = _read(rpc, netuids, block_hash)
+        values, _ = _read(rpc, netuids, block_hash, items)
 
     subnets = {}
     for netuid in netuids:
         subnet = Subnet(netuid)
-        for name, item in SUBNET_ITEMS.items():
+        for name, item in items.items():
             setattr(subnet, name, _decode(item, values.get(item.key(netuid))))
         subnets[netuid] = subnet
     network = {name: _decode(item, values.get(item.key())) for name, item in GLOBAL_ITEMS.items()}
