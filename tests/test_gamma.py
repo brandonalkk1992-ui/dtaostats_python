@@ -93,6 +93,13 @@ class SimulationTest(unittest.TestCase):
         self.assertAlmostEqual(sold, 0.1 * (260 + 360 * (epochs - 1)), delta=1.0)
         self.assertAlmostEqual(shared[3].gamma_pending, 0.1 * (7200 - 260 - 360 * (epochs - 1)), delta=1e-6)
 
+    def test_an_overdue_epoch_runs_once_and_the_schedule_moves_on(self):
+        snap = self.with_share()
+        snap.subnets[3].last_epoch_block = snap.block - 5000  # e.g. a subnet whose epochs were held up
+        result = simulate.simulate(snap, days=(), step=20, blocks=20)
+        self.assertEqual(result[3].gamma_pending, 0.0)
+        self.assertEqual(result[3].next_epoch, snap.block - 5000 + 360 * 14)  # the first one after the step
+
     def test_nothing_converts_before_the_epoch(self):
         plain = simulate.simulate(SNAPSHOT, days=(), step=20, blocks=240)
         shared = simulate.simulate(self.with_share(), days=(), step=20, blocks=240)

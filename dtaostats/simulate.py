@@ -163,11 +163,12 @@ def _emit(net: Network, st: State, tao_emission: float, share: float, n: int, ro
 
 
 def _run_epochs(net: Network) -> None:
-    """Convert the gamma shares of every subnet whose epoch fell in the blocks just simulated."""
+    """Convert the gamma shares of every subnet whose epoch fell in the blocks just simulated
+    (once, also when a tempo shorter than the step put several epochs there)."""
     for st in net.gamma_payers:
-        while st.next_epoch <= net.block:
+        if st.next_epoch <= net.block:
             gamma.run_epoch(st, net.by_netuid)
-            st.next_epoch += st.tempo
+            st.next_epoch += st.tempo * ((net.block - st.next_epoch) // st.tempo + 1)
 
 
 def _update_ema(net: Network, n: int) -> None:
