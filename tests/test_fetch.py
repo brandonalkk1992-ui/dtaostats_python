@@ -4,6 +4,7 @@ import unittest
 
 from dtaostats import chain
 from dtaostats.hashing import storage_prefix
+from dtaostats.rpc import RpcStats
 
 HASH = "0x" + "ab" * 32
 
@@ -42,6 +43,12 @@ class FakeNode:
         keys, block_hash = params
         assert block_hash == HASH
         return [{"block": HASH, "changes": [[key, self.storage.get(key)] for key in keys]}]
+
+
+class StatsTest(unittest.TestCase):
+    def test_summary_counts_in_plain_words(self):
+        self.assertEqual(RpcStats(1, 1, 480_000, 0.95).summary(), "1 request, 1 call, 0.48 MB, 0.95s")
+        self.assertEqual(RpcStats(2, 3, 0, 0.0).summary(), "2 requests, 3 calls, 0.00 MB, 0.00s")
 
 
 class FetchTest(unittest.TestCase):

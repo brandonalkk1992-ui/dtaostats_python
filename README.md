@@ -275,8 +275,11 @@ The settings once at the start, then one line per update:
 2026-12-04T01:23:01Z INFO running as uid 1000, the owner of /data
 2026-12-04T01:23:01Z INFO simulating 1, 7, 28 days in steps of 20 blocks, root sells 100% of its dividends
 2026-12-04T01:23:01Z INFO updating /data every block
-2026-12-04T01:23:18Z INFO block 9645265: 131 subnets | chain 1.0s (1 requests, 1 calls, 0.48 MB, 0.95s) | simulation 2.8s | wrote /data/dtaostats.json, /data/dtaostats.csv
+2026-12-04T01:23:06Z INFO block 9645264: 131 subnets | chain 1.3s (2 requests, 2 calls, 0.49 MB, 1.21s) | simulation 2.8s | wrote /data/dtaostats.json, /data/dtaostats.csv
+2026-12-04T01:23:18Z INFO block 9645265: 131 subnets | chain 1.0s (1 request, 1 call, 0.48 MB, 0.95s) | simulation 2.8s | wrote /data/dtaostats.json, /data/dtaostats.csv
 ```
+
+The first update also lists the subnets, hence its second request.
 
 Node errors are logged with the retry, blocks skipped after a long stall with
 a warning; `LOG_LEVEL=DEBUG` adds tracebacks and per-phase timings.

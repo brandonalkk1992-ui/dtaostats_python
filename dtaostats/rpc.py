@@ -28,7 +28,10 @@ class RpcStats:
     seconds: float = 0.0
 
     def summary(self) -> str:
-        return (f"{self.requests} requests, {self.calls} calls, "
+        def count(n: int, noun: str) -> str:
+            return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+        return (f"{count(self.requests, 'request')}, {count(self.calls, 'call')}, "
                 f"{self.bytes_received / 1e6:.2f} MB, {self.seconds:.2f}s")
 
 
