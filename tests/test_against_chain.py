@@ -47,6 +47,15 @@ class CurrentStateTest(unittest.TestCase):
             with self.subTest(subnet=key, field="tao_dereg_excess"):
                 self.assertAlmostEqual(ours["tao_dereg_excess"], theirs["tao_dereg_excess"], delta=1e-3)
 
+    def test_registered_at_counts_from_the_dtao_launch(self):
+        """dtaostats.io reports subnets older than dTAO as registered at its launch block."""
+        older = 0
+        for netuid, row in DTAOSTATS_CSV.items():
+            subnet = SNAPSHOT.subnets[netuid]
+            self.assertEqual(state_metrics(SNAPSHOT, subnet)["registered_at"], int(row["registered_at"]), netuid)
+            older += subnet.registered_at < int(row["registered_at"])
+        self.assertGreater(older, 40)
+
     def test_takeover_scenario_columns(self):
         """`TH` to `underwater` of the original CSV, on every subnet."""
         for netuid, row in DTAOSTATS_CSV.items():

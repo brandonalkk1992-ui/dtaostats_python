@@ -16,6 +16,7 @@ from .pool import Pool
 # `baseline_root_emission_share`), whatever split the subnet owner chose.
 DEFAULT_VALIDATOR_SHARE = 0.41
 TOTAL_SUPPLY = 21_000_000.0
+DTAO_LAUNCH_BLOCK = 4_920_350
 
 
 def block_emission(issuance: float) -> float:
@@ -139,7 +140,8 @@ def state_metrics(snap: Snapshot, s: Subnet) -> dict:
         "tao_dereg_excess": dereg_excess,
         "liq_price": liq_price,
         "root_prop": root_proportion(snap.root_tao * snap.tao_weight, issuance),
-        "registered_at": s.registered_at,
+        # subnets older than dTAO count from its launch, as dtaostats.io reports them
+        "registered_at": max(s.registered_at, DTAO_LAUNCH_BLOCK),
         "immunity_left_blocks": s.registered_at + snap.network_immunity_period - snap.block,
         "dereg_unfavorable": dereg_unfavorable,
         "pool_quote_weight": s.quote_weight,
