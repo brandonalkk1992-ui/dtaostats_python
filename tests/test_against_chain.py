@@ -12,7 +12,7 @@ from pathlib import Path
 
 from dtaostats import simulate
 from dtaostats.chain import Snapshot
-from dtaostats.metrics import state_metrics
+from dtaostats.metrics import state_metrics, takeover_scenario
 
 FIXTURES = Path(__file__).parent / "fixtures"
 BLOCK = 9631448
@@ -46,6 +46,15 @@ class CurrentStateTest(unittest.TestCase):
                 self.assertAlmostEqual(ours["eq_price"] / float(DTAOSTATS_CSV[int(key[2:])]["eq_price"]), 1.0, delta=1e-5)
             with self.subTest(subnet=key, field="tao_dereg_excess"):
                 self.assertAlmostEqual(ours["tao_dereg_excess"], theirs["tao_dereg_excess"], delta=1e-3)
+
+    def test_takeover_scenario_columns(self):
+        """`TH` to `underwater` of the original CSV, on every subnet."""
+        for netuid, row in DTAOSTATS_CSV.items():
+            ours = takeover_scenario(SNAPSHOT.subnets[netuid])
+            self.assertEqual(str(ours["underwater"]), row["underwater"], netuid)
+            for column in ("TH", "TH0f", "w2", "X1", "X2", "stakef", "phi", "adebt", "abought"):
+                with self.subTest(subnet=netuid, column=column):
+                    self.assertAlmostEqual(ours[column], float(row[column]), delta=1e-9 * max(1.0, float(row[column])))
 
     def test_alpha_out_without_the_old_constant_offset(self):
         """dtaostats.io adds 17473 alpha to subnets 1-64 (4950 / 2003 for 65 / 66), an

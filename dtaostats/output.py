@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 from .chain import Snapshot
-from .metrics import dereg_ranks, emission_split, root_share, state_metrics
+from .metrics import dereg_ranks, emission_split, root_share, state_metrics, takeover_scenario
 from .simulate import BLOCKS_PER_DAY
 from .state import State
 
@@ -95,6 +95,7 @@ def subnet_record(snap: Snapshot, netuid: int, base: State, selling: State, rank
         "miner_burn_pct": 100 * s.miner_burned,
         "emission_split": split,
         "root_share": root_share(s, m["root_prop"]),
+        "takeover": takeover_scenario(s),
     }
     return {**original, **added, **_flow_fields(base.first_block)}
 
@@ -132,6 +133,11 @@ def build(snap: Snapshot, base: dict[int, State], selling: dict[int, State], met
     return doc
 
 
+# The original CSV's takeover scenario: `TH` to `underwater` are filled in, `F` and the
+# gains stay empty (see metrics.takeover_scenario).
+TAKEOVER_COLUMNS = ("TH", "TH0f", "w2", "X1", "X2", "stakef", "phi", "adebt", "abought", "underwater", "F", "gain",
+                    "gain100", "gain300", "gain1000", "gain3000", "gain10000", "gain30000", "gain140000")
+
 # Original dtaostats.csv columns (same order), then the new ones.
 CSV_COLUMNS = [
     ("sn", None), ("registered_at", "registered_at"), ("price", "price"), ("low_price", "low_price"),
@@ -146,6 +152,7 @@ CSV_COLUMNS = [
     ("price_drop_one_day%", "price_drop_day_pct"), ("price_drop_one_week%", "price_drop_week_pct"),
     ("price_drop_four_weeks%", "price_drop_4week_pct"), ("net_yield_per_4week%", "net_yield_4week_pct"),
     ("miner_burn", "miner_burn_pct"), ("est_yield_per_4week%", "est_yield_4week_pct"),
+    *((name, ("takeover", name)) for name in TAKEOVER_COLUMNS),
     # new
     ("name", "name"), ("trading_price", "trading_price"), ("moving_price", "moving_price"),
     ("alpha_staked", "alpha_staked"), ("dereg_unfavorable", "dereg_unfavorable"),

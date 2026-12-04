@@ -63,44 +63,69 @@ def pool_of(s: Subnet) -> Pool:
     return Pool(tao=s.tao_in, alpha=s.alpha_in, w2=s.quote_weight, fee=s.fee_rate)
 
 
+def _equilibrium(pool: Pool, held: float) -> tuple[float, float]:
+    """(eq_price, tao_dereg_excess): the price where the pool price and the legacy liquidation
+    price tao/held meet when holders trade with the pool (alpha_in -> w1 * all alpha), and the
+    TAO beyond it while liquidation pays more than the price."""
+    total = pool.alpha + held
+    if total <= 0 or pool.alpha <= 0:
+        return 0.0, 0.0
+    alpha_eq = pool.w1 * total
+    tao_eq = pool.tao * (pool.alpha / alpha_eq) ** (pool.w1 / pool.w2)
+    eq_price = tao_eq / (total - alpha_eq)
+    excess = pool.tao - held * eq_price if held > 0 and pool.tao / held > pool.price else 0.0
+    return eq_price, excess
+
+
+def _liquidation_price(snap: Snapshot, s: Subnet, held: float) -> tuple[float, bool]:
+    """(liq_price, dereg_unfavorable). Dissolution pays the pool's TAO pro rata over all alpha
+    value; subnets registered after TaoInRefundDeploymentBlock also count the pool's own alpha."""
+    unfavorable = s.registered_at > snap.tao_in_refund_deployment_block
+    alpha = s.alpha_in + held if unfavorable else held
+    return (s.tao_in / alpha if alpha > 0 else 0.0), unfavorable
+
+
+TAKEOVER_TAO = 3000  # the "TH" of the original CSV
+TAKEOVER_POOL_SHARE = 0.05
+
+
+def takeover_scenario(s: Subnet) -> dict:
+    """The takeover scenario columns of the original dtaostats.csv, `TH` to `underwater`,
+    for a 3,000 TAO entry; they match dtaostats.io to 13 digits.
+
+    `F` and the `gain` columns are not here: the site's numbers obey gain = tao_in * (1 - F),
+    but the formula of F is not published and could not be recovered from them."""
+    if s.tao_in <= 0 or not 0 < s.quote_weight < 1:
+        return {}
+    size = TAKEOVER_TAO / s.tao_in
+    stake = max(size - TAKEOVER_POOL_SHARE, 0)
+    phi = size - stake
+    exponent = s.quote_weight / (1 - s.quote_weight)
+    a = (1 - phi) ** (1 / s.quote_weight)
+    x1 = a / (a + stake)
+    x2 = (1 + stake) / (a + stake)
+    debt = phi * s.alpha_in
+    bought = s.alpha_in * x1 ** exponent * (1 - x2 ** -exponent)
+    return {"TH": TAKEOVER_TAO, "TH0f": size, "w2": s.quote_weight, "X1": x1, "X2": x2, "stakef": stake,
+            "phi": phi, "adebt": debt, "abought": bought, "underwater": bought < debt}
+
+
 def state_metrics(snap: Snapshot, s: Subnet) -> dict:
     """Pool, supply and deregistration figures of one subnet."""
     tao, ain = s.tao_in, s.alpha_in
     staked = s.alpha_staked
     held = staked + s.protocol_alpha  # protocol-owned alpha counts as held, but is never sold
     pool = pool_of(s)
-    trading_price = pool.price
-
     # Everything stakers hold dumped into the pool (protocol alpha stays put).
     tao_locked = tao - pool.tao_out_for(staked)
-    low_price = Pool(tao=tao_locked, alpha=ain + staked, w2=s.quote_weight).price
-
-    # Dissolution pays the pool TAO pro rata over all alpha value; subnets
-    # registered after TaoInRefundDeploymentBlock also count the pool's own alpha.
-    dereg_unfavorable = s.registered_at > snap.tao_in_refund_deployment_block
-    if dereg_unfavorable:
-        liq_price = tao / (ain + held) if ain + held > 0 else 0.0
-    else:
-        liq_price = tao / held if held > 0 else 0.0
-
-    # Equilibrium between the pool price and the (legacy) liquidation price
-    # tao/held, reached by trading between holders and the pool: alpha_in -> w1 * S.
-    total = ain + held
-    eq_price = 0.0
-    if total > 0 and ain > 0:
-        alpha_eq = pool.w1 * total
-        tao_eq = tao * (ain / alpha_eq) ** (pool.w1 / pool.w2)
-        eq_price = tao_eq / (total - alpha_eq)
-    dereg_excess = tao - held * eq_price if held > 0 and tao / held > trading_price else 0.0
-
+    liq_price, dereg_unfavorable = _liquidation_price(snap, s, held)
+    eq_price, dereg_excess = _equilibrium(pool, held)
     issuance = alpha_issuance(s)
-    rp = root_proportion(snap.root_tao * snap.tao_weight, issuance)
-    immunity_left = s.registered_at + snap.network_immunity_period - snap.block
     return {
         "price": tao / ain if ain > 0 else 0.0,
-        "trading_price": trading_price,
+        "trading_price": pool.price,
         "moving_price": s.moving_price,
-        "low_price": low_price,
+        "low_price": Pool(tao=tao_locked, alpha=ain + staked, w2=s.quote_weight).price,
         "eq_price": eq_price,
         "tao_in": tao,
         "alpha_in": ain,
@@ -113,9 +138,9 @@ def state_metrics(snap: Snapshot, s: Subnet) -> dict:
         "tao_locked": tao_locked,
         "tao_dereg_excess": dereg_excess,
         "liq_price": liq_price,
-        "root_prop": rp,
+        "root_prop": root_proportion(snap.root_tao * snap.tao_weight, issuance),
         "registered_at": s.registered_at,
-        "immunity_left_blocks": immunity_left,
+        "immunity_left_blocks": s.registered_at + snap.network_immunity_period - snap.block,
         "dereg_unfavorable": dereg_unfavorable,
         "pool_quote_weight": s.quote_weight,
         "alpha_issuance": issuance,

@@ -38,6 +38,16 @@ class HorizonsTest(unittest.TestCase):
             self.assertIn(column, header)
         self.assertEqual(header[:3], ["sn", "registered_at", "price"])
 
+    def test_csv_starts_with_the_original_columns_in_order(self):
+        fixtures = Path(__file__).parent / "fixtures"
+        original = (fixtures / "dtaostats_io_9631448.csv").read_text().splitlines()[0].split(",")
+        rows = list(csv.reader(io.StringIO(output.to_csv(build(simulate.DEFAULT_HORIZONS)))))
+        self.assertEqual(rows[0][:len(original)], original)
+        row = dict(zip(rows[0], rows[1], strict=True))
+        self.assertEqual(row["TH"], "3000")
+        self.assertIn(row["underwater"], ("True", "False"))
+        self.assertEqual(row["F"], "")  # no formula for F and the gains: empty, not guessed
+
     def test_longer_horizons_yield_more(self):
         record = build((1, 7))["sn64"]
         self.assertGreater(record["yield_pct"]["7"], record["yield_pct"]["1"])
