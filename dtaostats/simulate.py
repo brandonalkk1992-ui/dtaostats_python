@@ -9,10 +9,11 @@ steps of `step` blocks):
    alpha capped at root_proportion x alpha emission; TAO over the cap is
    swapped for alpha (chain buys, protocol-owned alpha).
 3. Alpha emission is split by the subnet's emission weights
-   [burn, recycle, owner, validator, miner]; root takes
+   [burn, recycle, owner, validator, miner] and its gamma shares; root takes
    its baseline share off the top of the validator slot. Miner incentive
    withheld by MinerBurned is burned or recycled.
-4. Moving prices follow the pool price with the runtime's EMA.
+4. At a subnet's epoch its gamma shares are converted (`gamma.py`).
+5. Moving prices follow the pool price with the runtime's EMA.
 
 Nobody trades, stakes or unstakes. The two things the chain leaves to its
 users are a `Scenario`: how much of root's dividends is sold (the chain pays
@@ -24,6 +25,7 @@ import logging
 import time
 from dataclasses import dataclass
 
+from . import gamma
 from .chain import Snapshot
 from .emission import emission_shares, next_gate_bar
 from .metrics import DEFAULT_VALIDATOR_SHARE, block_emission, halving_band
@@ -98,7 +100,7 @@ def _pay_root(st: State, root_alpha: float, root_paid: bool, selling: float) -> 
 def _pay_alpha(st: State, alpha_emission: float, root_prop: float, root_paid: bool,
                scenario: Scenario) -> tuple[float, float, float, float]:
     """Split the alpha emission [burn, recycle, owner, validator, miner]; root's share comes off
-    the top of the validator slot.
+    the top of the validator slot and the gamma shares wait for the epoch.
     Returns (root_alpha, root alpha sold, to_stakers, miner alpha withheld)."""
     split = st.split
     st.alpha_out += alpha_emission
@@ -119,6 +121,7 @@ def _pay_alpha(st: State, alpha_emission: float, root_prop: float, root_paid: bo
         st.pool.sell_alpha(paid)
         st.staked -= paid
         st.alpha_out -= paid
+    gamma.accrue(st, alpha_emission)
     return root_alpha, root_sold, to_stakers, withheld
 
 
@@ -158,6 +161,14 @@ def _emit(net: Network, st: State, tao_emission: float, share: float, n: int, ro
         st.first_block = _first_block(st, share, n, tao_emission, injected, alpha_emission, paid)
 
 
+def _run_epochs(net: Network) -> None:
+    """Convert the gamma shares of every subnet whose epoch fell in the blocks just simulated."""
+    for st in net.states:
+        while st.gamma_shares and st.next_epoch <= net.block:
+            gamma.run_epoch(st, net.by_netuid)
+            st.next_epoch += st.tempo
+
+
 def _update_ema(net: Network, n: int) -> None:
     """Moving prices after the coinbase, with the runtime's age-dependent smoothing."""
     for st in net.states:
@@ -182,6 +193,7 @@ def _step(net: Network, n: int) -> None:
             _emit(net, st, tao_emission * share, share, n, root_paid)
     net.tao_issuance += tao_emission
     net.block += n
+    _run_epochs(net)
     _update_ema(net, n)
 
 
