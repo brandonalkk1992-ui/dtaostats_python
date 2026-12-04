@@ -92,6 +92,11 @@ def u64_fractions(b: bytes) -> list[float]:
     return [v / (2**64 - 1) for v in Reader(b).vec(lambda r: r.uint(8))]
 
 
+def gamma_shares(b: bytes) -> list[tuple[int, float]]:
+    """SubnetGammaEmission, Vec<(NetUid, u64)>: (target subnet, share of the alpha emission)."""
+    return [(netuid, share / (2**64 - 1)) for netuid, share in Reader(b).vec(lambda r: (r.uint(2), r.uint(8)))]
+
+
 def identity_v3(b: bytes) -> dict:
     fields = ("subnet_name", "github_repo", "subnet_contact", "subnet_url",
               "discord", "description", "logo_url", "additional")

@@ -74,6 +74,11 @@ SUBNET_ITEMS: dict[str, Item] = {
     "mechanism": _sub("SubnetMechanism", scale.u16, 0),
     "ema_halving_blocks": _sub("EMAPriceHalvingBlocks", scale.u64, 201_600),
     "recycle_withheld": _sub("RecycleOrBurn", lambda b: b[0] == 1, False),  # enum: 0 Burn, 1 Recycle
+    "gamma_shares": _sub("SubnetGammaEmission", scale.gamma_shares, ()),
+    "gamma_pending": _sub("PendingGammaEmission", scale.balance, 0.0),
+    "gamma_enabled": _sub("SubnetGammaEnabled", scale.boolean, False),
+    "tempo": _sub("Tempo", scale.u16, 360),
+    "last_epoch_block": _sub("LastEpochBlock", scale.u64, 0),
     "identity": _sub("SubnetIdentitiesV3", scale.identity_v3, None, hasher="Blake2_128Concat"),
     "quote_weight": _swap("SwapBalancer", scale.perquintill, 0.5),
     "tao_reservoir": _swap("BalancerTaoReservoir", scale.balance, 0.0),
@@ -94,6 +99,7 @@ GLOBAL_ITEMS: dict[str, Item] = {
     "tao_in_refund_deployment_block": _value("TaoInRefundDeploymentBlock", scale.u64, 0),
     "network_registration_start_block": _value("NetworkRegistrationStartBlock", scale.u64, 0),
     "network_immunity_period": _value("NetworkImmunityPeriod", scale.u64, 1_296_000),
+    "gamma_enabled": _value("GammaEnabled", scale.boolean, False),
 }
 
 NETWORKS_ADDED = _sub("NetworksAdded", scale.boolean, False)
@@ -123,6 +129,11 @@ class Subnet:
     mechanism: int = 0
     ema_halving_blocks: int = 201_600
     recycle_withheld: bool = False
+    gamma_shares: tuple = ()  # (target subnet, share of the alpha emission) pairs
+    gamma_pending: float = 0.0  # alpha accrued for the gamma shares since the last epoch
+    gamma_enabled: bool = False  # gamma can be minted on this subnet (it can be a target)
+    tempo: int = 360
+    last_epoch_block: int = 0
     identity: dict | None = None
     quote_weight: float = 0.5
     tao_reservoir: float = 0.0
@@ -157,6 +168,7 @@ class Snapshot:
     tao_in_refund_deployment_block: int = 0
     network_registration_start_block: int = 0
     network_immunity_period: int = 1_296_000
+    gamma_enabled: bool = False
 
     @property
     def time(self) -> float:

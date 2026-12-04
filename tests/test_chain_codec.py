@@ -39,6 +39,17 @@ class ScaleTest(unittest.TestCase):
         self.assertAlmostEqual(sum(weights), 1.0)
         self.assertAlmostEqual(weights[2], 0.2)
 
+    def test_gamma_shares(self):
+        # sn76 on 2026-12-04: 3% of its alpha emission to sn28's gamma, 5% to sn53's
+        pairs = [(28, 3), (53, 5)]
+        encoded = bytes([len(pairs) << 2]) + b"".join(
+            netuid.to_bytes(2, "little") + ((2**64 - 1) * pct // 100).to_bytes(8, "little") for netuid, pct in pairs)
+        shares = scale.gamma_shares(encoded)
+        self.assertEqual([target for target, _ in shares], [28, 53])
+        self.assertAlmostEqual(shares[0][1], 0.03)
+        self.assertAlmostEqual(shares[1][1], 0.05)
+        self.assertEqual(scale.gamma_shares(b"\x00"), [])
+
     def test_subnet_identity(self):
         fields = [b"coldev", b"https://github.com/x", b"", b"https://coldev.io", b"", b"Collaborative", b"", b""]
         encoded = b"".join(bytes([len(f) << 2]) + f for f in fields)
