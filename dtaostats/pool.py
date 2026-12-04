@@ -39,14 +39,20 @@ class Pool:
             return 0.0
         return ((1.0 - self.w2) * self.tao) / (self.w2 * self.alpha)  # w1 inlined: hot path
 
-    def sell_alpha(self, dx: float, fee_free: bool = False) -> float:
-        """Swap dx alpha into the pool; returns the TAO the seller receives."""
+    def sell_alpha(self, dx: float) -> float:
+        """Swap dx alpha into the pool; returns the TAO that leaves it. A fee does not change
+        the pool's side of the trade, only who gets that TAO (see `seller_tao`)."""
         if dx <= 0 or self.alpha <= 0:
             return 0.0
-        received = self.tao_out_for(dx if fee_free else dx * (1.0 - self.fee))
-        self.tao -= self.tao_out_for(dx)  # the seller's TAO and the block author's
+        dy = self.tao * (1.0 - (self.alpha / (self.alpha + dx)) ** (self.w1 / self.w2))
         self.alpha += dx
-        return received
+        self.tao -= dy
+        return dy
+
+    def seller_tao(self, dx: float) -> float:
+        """What a seller of dx alpha receives: the TAO for the alpha left after the fee.
+        The rest of what `sell_alpha` takes out goes to the block author."""
+        return self.tao_out_for(dx * (1.0 - self.fee))
 
     def buy_alpha(self, dy: float, fee_free: bool = False) -> float:
         """Swap dy TAO for alpha; returns the alpha paid out. Chain buys pay no fee."""

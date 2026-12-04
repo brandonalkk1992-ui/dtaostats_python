@@ -31,14 +31,15 @@ class PoolTest(unittest.TestCase):
         pool = Pool(tao=500.0, alpha=200_000.0, fee=0.01)
         pool.buy_alpha(10.0)
         self.assertAlmostEqual(pool.tao, 509.9)
-        # sale: the fee is alpha that is sold as well, so the pool moves as in a fee-free sale
-        pool, free = Pool(tao=500.0, alpha=200_000.0, fee=0.01), Pool(tao=500.0, alpha=200_000.0)
-        received = pool.sell_alpha(30_000.0)
-        self.assertAlmostEqual(free.sell_alpha(30_000.0), 500.0 - pool.tao)
-        self.assertAlmostEqual((pool.tao, pool.alpha), (free.tao, free.alpha))
-        self.assertAlmostEqual(received, Pool(tao=500.0, alpha=200_000.0).tao_out_for(29_700.0))
         self.assertEqual(Pool(tao=500.0, alpha=200_000.0, fee=0.01).buy_alpha(10.0, fee_free=True),
                          Pool(tao=500.0, alpha=200_000.0).buy_alpha(10.0))
+        # sale: the fee is alpha that is sold as well, so the pool moves as in a fee-free sale
+        pool, free = Pool(tao=500.0, alpha=200_000.0, fee=0.01), Pool(tao=500.0, alpha=200_000.0)
+        seller = pool.seller_tao(30_000.0)
+        self.assertEqual(pool.sell_alpha(30_000.0), free.sell_alpha(30_000.0))
+        self.assertEqual((pool.tao, pool.alpha), (free.tao, free.alpha))
+        self.assertAlmostEqual(seller, Pool(tao=500.0, alpha=200_000.0).tao_out_for(29_700.0))
+        self.assertLess(seller, 500.0 - pool.tao)
 
     def test_price_limits_of_a_trade(self):
         for w2 in (0.5, 0.3):

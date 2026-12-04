@@ -57,6 +57,8 @@ class Network:
     gate_bar: float
     tao_issuance: float
     block: int
+    root_weighted: float  # root's TAO times the TAO weight: the numerator of every root proportion
+    gamma_payers: list[State]  # the subnets with gamma shares
 
 
 def _inject(st: State, tao_emission: float, alpha_cap: float) -> tuple[float, float, float, float]:
@@ -85,13 +87,12 @@ def _inject(st: State, tao_emission: float, alpha_cap: float) -> tuple[float, fl
 
 def _pay_root(st: State, root_alpha: float, root_paid: bool, selling: float) -> float:
     """Root's dividends: recycled while the sum of moving prices is at most 1, else sold in
-    the share `selling` (a claim sells without a fee) and kept as stake for the rest.
-    Returns the alpha sold."""
+    the share `selling` and kept as stake for the rest. Returns the alpha sold."""
     if not root_paid:
         st.alpha_out -= root_alpha
         return 0.0
     sold = root_alpha * selling
-    st.pool.sell_alpha(sold, fee_free=True)
+    st.pool.sell_alpha(sold)
     st.alpha_out -= sold  # sold alpha moves into the pool
     st.staked += root_alpha - sold  # the rest stays in the validators' baskets
     return sold
@@ -121,7 +122,8 @@ def _pay_alpha(st: State, alpha_emission: float, root_prop: float, root_paid: bo
         st.pool.sell_alpha(paid)
         st.staked -= paid
         st.alpha_out -= paid
-    gamma.accrue(st, alpha_emission)
+    if st.gamma_shares:
+        gamma.accrue(st, alpha_emission)
     return root_alpha, root_sold, to_stakers, withheld
 
 
@@ -153,8 +155,7 @@ def _emit(net: Network, st: State, tao_emission: float, share: float, n: int, ro
     if not st.emission_band[1] <= issuance < st.emission_band[2]:
         st.emission_band = halving_band(issuance)
     alpha_emission = st.emission_band[0] * n
-    root_weighted = net.snap.root_tao * net.snap.tao_weight
-    root_prop = root_weighted / (root_weighted + issuance) if root_weighted + issuance > 0 else 0.0
+    root_prop = net.root_weighted / (net.root_weighted + issuance) if net.root_weighted + issuance > 0 else 0.0
     injected = _inject(st, tao_emission, root_prop * alpha_emission)
     paid = _pay_alpha(st, alpha_emission, root_prop, root_paid, net.scenario)
     if not st.first_block:
@@ -163,8 +164,8 @@ def _emit(net: Network, st: State, tao_emission: float, share: float, n: int, ro
 
 def _run_epochs(net: Network) -> None:
     """Convert the gamma shares of every subnet whose epoch fell in the blocks just simulated."""
-    for st in net.states:
-        while st.gamma_shares and st.next_epoch <= net.block:
+    for st in net.gamma_payers:
+        while st.next_epoch <= net.block:
             gamma.run_epoch(st, net.by_netuid)
             st.next_epoch += st.tempo
 
@@ -210,8 +211,9 @@ def simulate(snap: Snapshot, days=DEFAULT_HORIZONS, step: int = 20, scenario: Sc
     locked TAO at each of `days`."""
     started = time.monotonic()
     states = initial_states(snap)
-    net = Network(snap, scenario, states, {st.netuid: st for st in states},
-                  snap.emission_gate_bar, snap.total_issuance, snap.block)
+    net = Network(snap, scenario, states, {st.netuid: st for st in states}, snap.emission_gate_bar,
+                  snap.total_issuance, snap.block, snap.root_tao * snap.tao_weight,
+                  [st for st in states if st.gamma_shares])
     horizon = blocks if blocks is not None else max(days) * BLOCKS_PER_DAY
     checkpoints = {d * BLOCKS_PER_DAY: d for d in days if d * BLOCKS_PER_DAY <= horizon}
     elapsed = 0

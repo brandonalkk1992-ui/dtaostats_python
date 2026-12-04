@@ -32,7 +32,8 @@ def _convert(source, target, alpha: float) -> float:
     sold = min(alpha, room, source.pool.max_alpha_in(MAX_PRICE_MOVE))
     if sold <= 0:
         return 0.0
-    tao = source.pool.sell_alpha(sold)
+    tao = source.pool.seller_tao(sold)
+    source.pool.sell_alpha(sold)
     source.alpha_out -= sold  # the alpha moves from outstanding into the pool
     target.alpha_out += target.pool.buy_alpha(tao)  # burned alpha stays outstanding, held by nobody
     return sold
