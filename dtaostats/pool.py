@@ -10,6 +10,11 @@ w1 (alpha) + w2 (TAO) = 1; only w2 is stored on chain (SwapBalancer).
 Adding liquidity disproportionally keeps the price by moving the weights
 (`update_weights_for_added_liquidity`); amounts that would push a weight
 outside [0.01, 0.99] stay in a reservoir.
+
+The swap fee goes to the block author and never stays in the pool. On a sale
+it is taken in alpha and sold too (`settle_alpha_fee_to_author`), so all the
+alpha lands in the pool; on a purchase it is taken in TAO and leaves the
+subnet, so only the rest reaches the pool.
 """
 
 from dataclasses import dataclass
@@ -22,7 +27,7 @@ class Pool:
     tao: float  # y, TAO reserve (SubnetTAO)
     alpha: float  # x, alpha reserve (SubnetAlphaIn)
     w2: float = 0.5  # quote (TAO) weight
-    fee: float = 0.0  # swap fee rate (fraction of the input)
+    fee: float = 0.0  # swap fee rate (fraction of the input), paid to the block author
 
     @property
     def w1(self) -> float:
@@ -34,25 +39,34 @@ class Pool:
             return 0.0
         return ((1.0 - self.w2) * self.tao) / (self.w2 * self.alpha)  # w1 inlined: hot path
 
-    def sell_alpha(self, dx: float) -> float:
-        """Swap dx alpha into the pool; returns the TAO paid out."""
+    def sell_alpha(self, dx: float, fee_free: bool = False) -> float:
+        """Swap dx alpha into the pool; returns the TAO the seller receives."""
         if dx <= 0 or self.alpha <= 0:
             return 0.0
-        dx_in = dx * (1.0 - self.fee)
-        dy = self.tao * (1.0 - (self.alpha / (self.alpha + dx_in)) ** (self.w1 / self.w2))
+        received = self.tao_out_for(dx if fee_free else dx * (1.0 - self.fee))
+        self.tao -= self.tao_out_for(dx)  # the seller's TAO and the block author's
         self.alpha += dx
-        self.tao -= dy
-        return dy
+        return received
 
-    def buy_alpha(self, dy: float) -> float:
-        """Swap dy TAO into the pool; returns the alpha paid out."""
+    def buy_alpha(self, dy: float, fee_free: bool = False) -> float:
+        """Swap dy TAO for alpha; returns the alpha paid out. Chain buys pay no fee."""
         if dy <= 0 or self.tao <= 0:
             return 0.0
-        dy_in = dy * (1.0 - self.fee)
+        dy_in = dy if fee_free else dy * (1.0 - self.fee)
         dx = self.alpha * (1.0 - (self.tao / (self.tao + dy_in)) ** (self.w2 / self.w1))
-        self.tao += dy
+        self.tao += dy_in
         self.alpha -= dx
         return dx
+
+    def max_alpha_in(self, drop: float) -> float:
+        """Alpha a sale can bring in before the price has fallen by the fraction `drop`:
+        selling dx moves the price by (x / (x + dx)) ** (1 / w2)."""
+        return self.alpha * ((1.0 - drop) ** -self.w2 - 1.0)
+
+    def max_tao_in(self, rise: float) -> float:
+        """TAO a purchase can bring in before the price has risen by the fraction `rise`:
+        paying dy moves the price by ((y + dy) / y) ** (1 / w1)."""
+        return self.tao * ((1.0 + rise) ** self.w1 - 1.0)
 
     def tao_out_for(self, dx: float) -> float:
         """TAO that selling dx alpha would pay, without changing the pool."""

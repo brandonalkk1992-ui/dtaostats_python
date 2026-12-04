@@ -26,6 +26,30 @@ class PoolTest(unittest.TestCase):
         self.assertLess(Pool(tao=500.0, alpha=200_000.0, fee=0.001).buy_alpha(10.0),
                         Pool(tao=500.0, alpha=200_000.0).buy_alpha(10.0))
 
+    def test_the_fee_goes_to_the_block_author_not_the_pool(self):
+        # purchase: the fee leaves the subnet, the rest enters the pool
+        pool = Pool(tao=500.0, alpha=200_000.0, fee=0.01)
+        pool.buy_alpha(10.0)
+        self.assertAlmostEqual(pool.tao, 509.9)
+        # sale: the fee is alpha that is sold as well, so the pool moves as in a fee-free sale
+        pool, free = Pool(tao=500.0, alpha=200_000.0, fee=0.01), Pool(tao=500.0, alpha=200_000.0)
+        received = pool.sell_alpha(30_000.0)
+        self.assertAlmostEqual(free.sell_alpha(30_000.0), 500.0 - pool.tao)
+        self.assertAlmostEqual((pool.tao, pool.alpha), (free.tao, free.alpha))
+        self.assertAlmostEqual(received, Pool(tao=500.0, alpha=200_000.0).tao_out_for(29_700.0))
+        self.assertEqual(Pool(tao=500.0, alpha=200_000.0, fee=0.01).buy_alpha(10.0, fee_free=True),
+                         Pool(tao=500.0, alpha=200_000.0).buy_alpha(10.0))
+
+    def test_price_limits_of_a_trade(self):
+        for w2 in (0.5, 0.3):
+            pool = Pool(tao=500.0, alpha=200_000.0, w2=w2)
+            price = pool.price
+            pool.sell_alpha(pool.max_alpha_in(0.02))
+            self.assertAlmostEqual(pool.price / price, 0.98)
+            price = pool.price
+            pool.buy_alpha(pool.max_tao_in(0.02))
+            self.assertAlmostEqual(pool.price / price, 1.02)
+
     def test_quote_matches_the_swap(self):
         pool = Pool(tao=500.0, alpha=200_000.0, w2=0.45)
         quoted = pool.tao_out_for(12_345.0)

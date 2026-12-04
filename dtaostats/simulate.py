@@ -168,9 +168,7 @@ def _inject(st: State, tao_emission: float, alpha_cap: float) -> tuple[float, fl
     excess = tao_emission - tao_in
     bought = 0.0
     if excess > 0:
-        fee, pool.fee = pool.fee, 0.0  # protocol buys pay no swap fee
-        bought = pool.buy_alpha(excess)
-        pool.fee = fee
+        bought = pool.buy_alpha(excess, fee_free=True)
         st.protocol += bought
         st.alpha_out += bought  # bought alpha leaves the pool for the protocol
     added_tao, added_alpha = pool.add_liquidity(tao_in + st.reservoir_tao, alpha_in + st.reservoir_alpha)
@@ -200,7 +198,7 @@ def _pay_alpha(st: State, alpha_emission: float, root_prop: float, root_paid: bo
     if not root_paid:
         st.alpha_out -= root_alpha  # recycled
     elif root_sells:
-        st.pool.sell_alpha(root_alpha)
+        st.pool.sell_alpha(root_alpha, fee_free=True)  # a root claim sells without a fee
         st.alpha_out -= root_alpha  # sold alpha moves into the pool
     else:
         st.staked += root_alpha  # held in validator baskets as stake
