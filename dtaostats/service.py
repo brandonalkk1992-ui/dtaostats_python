@@ -80,38 +80,44 @@ def _host(url: str) -> str:
     return f"{parts.scheme}://{parts.hostname}" + (f":{parts.port}" if parts.port else "")
 
 
-def run_once(rpc: Rpc, args: argparse.Namespace, block: int | None, executor: ProcessPoolExecutor | None) -> int:
-    """Read one block (the latest finalized one for None), simulate and write the files."""
+def read(rpc: Rpc, **where) -> tuple[chain.Snapshot, RpcStats, float]:
+    """A snapshot (see `chain.fetch`) with what reading it cost the node and how long it took."""
     rpc.stats = RpcStats()
     started = time.monotonic()
-    snap = chain.fetch(rpc, block)
-    fetched = time.monotonic()
+    snap = chain.fetch(rpc, **where)
+    return snap, rpc.stats, time.monotonic() - started
+
+
+def publish(reading: tuple, args: argparse.Namespace, executor: ProcessPoolExecutor | None) -> None:
+    """Simulate from a snapshot and write the files."""
+    snap, stats, read_seconds = reading
+    started = time.monotonic()
     base, selling = simulate.scenarios(snap, args.horizons, args.step, args.root_selling, executor)
-    simulated = time.monotonic()
+    simulated = time.monotonic() - started
     meta = {
         "generator": f"dtaostats-backend {__version__}",
         "tao_block_emission": block_emission(snap.total_issuance),
         "simulation": {"days": list(args.horizons), "step_blocks": args.step, "trading": False,
                        "root_selling": args.root_selling},
-        "seconds": {"chain": round(fetched - started, 3), "simulation": round(simulated - fetched, 3)},
-        "rpc": {"requests": rpc.stats.requests, "calls": rpc.stats.calls, "bytes": rpc.stats.bytes_received},
+        "seconds": {"chain": round(read_seconds, 3), "simulation": round(simulated, 3)},
+        "rpc": {"requests": stats.requests, "calls": stats.calls, "bytes": stats.bytes_received},
     }
     doc = output.build(snap, base, selling, meta)
     paths = output.write(doc, args.out)
     if args.keep > 0:
         paths.append(output.keep_history(doc, args.out / "blocks", args.keep))
     log.info("block %d: %d subnets | chain %.1fs (%s) | simulation %.1fs | wrote %s",
-             snap.block, len(base), fetched - started, rpc.stats.summary(), simulated - fetched,
-             ", ".join(str(p) for p in paths))
-    return snap.block
+             snap.block, len(base), read_seconds, stats.summary(), simulated, ", ".join(str(p) for p in paths))
 
 
 def check(rpc: Rpc, block: int | None) -> bool:
     """Model block B+1 from the state at block B and compare with what the chain recorded."""
-    head, _ = chain.resolve_block(rpc, None)
-    start = block if block is not None else head - 1
-    before = chain.fetch(rpc, start)
-    after = chain.fetch(rpc, start + 1)
+    if block is None:
+        after = chain.fetch(rpc)
+        before = chain.fetch(rpc, after.block - 1, netuids=list(after.subnets))
+    else:
+        before = chain.fetch(rpc, block)
+        after = chain.fetch(rpc, block + 1, netuids=list(before.subnets))
     flows = simulate.one_block(before)
     fields = {"tao_in": "tao_in_emission", "alpha_in": "alpha_in_emission",
               "excess_tao": "excess_tao", "alpha_out": "alpha_out_emission"}
@@ -123,7 +129,8 @@ def check(rpc: Rpc, block: int | None) -> bool:
             if error > worst[name][0]:
                 worst[name] = (error, netuid)
     ok = all(error < 1e-6 for error, _ in worst.values())
-    log.info("model check, block %d -> %d, %d subnets: %s", start, start + 1, len(flows), "OK" if ok else "MISMATCH")
+    log.info("model check, block %d -> %d, %d subnets: %s", before.block, after.block, len(flows),
+             "OK" if ok else "MISMATCH")
     for name, (error, netuid) in worst.items():
         log.info("  %-10s largest difference %.3g%s", name, error, f" (subnet {netuid})" if netuid is not None else "")
     return ok
@@ -141,7 +148,7 @@ def main(argv=None) -> int:
         return 0 if check(rpc, args.block) else 1
     executor = ProcessPoolExecutor(max_workers=2) if args.workers > 1 else None
     if args.block is not None or args.once:
-        run_once(rpc, args, args.block, executor)
+        publish(read(rpc, block=args.block), args, executor)
         return 0
     follow(rpc, args, executor)
     return 0
@@ -166,24 +173,39 @@ def _sleep(seconds: float, stopping: list) -> None:
         time.sleep(min(0.5, max(0.0, end - time.monotonic())))
 
 
+def catch_up(rpc: Rpc, args: argparse.Namespace, executor: ProcessPoolExecutor | None, head_hash: str,
+             last: int | None, netuids: list[int] | None) -> tuple[int | None, list[int]]:
+    """Write the files for what a new finalized head brings: the blocks finalized with it
+    that are due (oldest first), then the head. Returns the last block written and the
+    subnet list to pass to the next read."""
+    head = read(rpc, block_hash=head_hash, netuids=netuids)
+    netuids = list(head[0].subnets)
+    due = due_blocks(last, head[0].block, args.every)
+    for block in due[:-1]:
+        publish(read(rpc, block=block, netuids=netuids), args, executor)
+    if due:
+        publish(head, args, executor)
+        last = head[0].block
+    return last, netuids
+
+
 def follow(rpc: Rpc, args: argparse.Namespace, executor: ProcessPoolExecutor | None) -> None:
     """Write the files for each finalized block (or every `args.every` blocks) until stopped.
 
-    The head is polled once a second only when the next block is due, which keeps the
-    load on the node to a few calls per block on top of the update itself."""
+    The node is asked for its finalized head once a second, and only when the next block is
+    due; a new head is then read in one more request."""
     stopping = []
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stopping.append(True))
     log.info("updating %s every %s", args.out, "block" if args.every == 1 else f"{args.every} blocks")
-    last, seen_at = None, None
+    last = seen_at = head_hash = netuids = None
     while not stopping:
         try:
-            head, _ = chain.resolve_block(rpc, None)
-            due = due_blocks(last, head, args.every)
-            if due:
+            new_hash = chain.finalized_hash(rpc)
+            if new_hash != head_hash:
                 seen_at = time.monotonic()
-            for block in due:
-                last = run_once(rpc, args, block, executor)
+                last, netuids = catch_up(rpc, args, executor, new_hash, last, netuids)
+                head_hash = new_hash
         except BrokenProcessPool:  # a worker died (e.g. out of memory): start new ones
             log.error("simulation worker died, restarting the workers")
             executor = ProcessPoolExecutor(max_workers=2)

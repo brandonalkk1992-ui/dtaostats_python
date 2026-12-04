@@ -57,6 +57,11 @@ def u64(b: bytes) -> int:
     return int.from_bytes(b, "little")
 
 
+def spec_version(b: bytes) -> int:
+    """System.LastRuntimeUpgrade: compact spec_version, then the spec name."""
+    return Reader(b).compact()
+
+
 def balance(b: bytes) -> float:
     """TaoBalance / AlphaBalance (u64 rao) in whole tokens."""
     return int.from_bytes(b, "little") / RAO

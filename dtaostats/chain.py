@@ -1,10 +1,15 @@
 """Reading a consistent snapshot of the chain state the statistics need.
 
 Everything is read at one block hash, so all numbers belong to the same block.
-Storage keys are built locally and fetched with state_queryStorageAt in a few
-batched requests; no per-subnet or per-hotkey round trips. Alpha held by all
-stakers comes from the per-subnet total `TotalAlphaStaked`, so the 45k-entry
-hotkey map never has to be scanned.
+Storage keys are built locally and fetched with one state_queryStorageAt; no
+per-subnet or per-hotkey round trips. Alpha held by all stakers comes from the
+per-subnet total `TotalAlphaStaked`, so the 45k-entry hotkey map never has to
+be scanned. The block number and runtime version come from storage too
+(`System.Number`, `System.LastRuntimeUpgrade`), which saves two more calls.
+
+The list of subnets changes rarely, so `fetch` accepts the list of an earlier
+snapshot and checks it in the same request (`TotalNetworks` and each subnet's
+`NetworksAdded` flag); the subnets are listed again only when it is out of date.
 """
 
 import logging
@@ -88,6 +93,8 @@ SUBNET_ITEMS: dict[str, Item] = {
 
 # Network-wide values, attribute name -> item.
 GLOBAL_ITEMS: dict[str, Item] = {
+    "block": _value("Number", scale.u64, 0, pallet="System"),
+    "spec_version": _value("LastRuntimeUpgrade", scale.spec_version, 0, pallet="System"),
     "timestamp_ms": _value("Now", scale.u64, 0, pallet="Timestamp"),
     "total_issuance": _value("TotalIssuance", scale.balance, 0.0),
     "tao_weight": _value("TaoWeight", scale.u64_fraction, DEFAULT_TAO_WEIGHT),
@@ -103,6 +110,8 @@ GLOBAL_ITEMS: dict[str, Item] = {
 }
 
 NETWORKS_ADDED = _sub("NetworksAdded", scale.boolean, False)
+TOTAL_NETWORKS = _value("TotalNetworks", scale.u16, 0)
+QUERY_CHUNK = 5000  # keys per state_queryStorageAt call; a block is about 4,300 keys
 
 
 @dataclass
@@ -205,9 +214,9 @@ def _decode(item: Item, raw: str | None):
     return item.decode(scale.from_hex(raw))
 
 
-def _query(rpc: Rpc, keys: list[str], block_hash: str, chunk: int = 1000) -> dict[str, str | None]:
-    """Values of many keys at one block, in as few requests as the node allows."""
-    calls = [("state_queryStorageAt", [keys[i:i + chunk], block_hash]) for i in range(0, len(keys), chunk)]
+def _query(rpc: Rpc, keys: list[str], block_hash: str) -> dict[str, str | None]:
+    """Values of many keys at one block, in one request."""
+    calls = [("state_queryStorageAt", [keys[i:i + QUERY_CHUNK], block_hash]) for i in range(0, len(keys), QUERY_CHUNK)]
     values: dict[str, str | None] = {}
     for result in rpc.batch(calls):
         for change_set in result:
@@ -216,47 +225,57 @@ def _query(rpc: Rpc, keys: list[str], block_hash: str, chunk: int = 1000) -> dic
     return values
 
 
-def resolve_block(rpc: Rpc, block: int | None) -> tuple[int, str]:
-    """(number, hash) of the requested block, or of the latest finalized one."""
-    if block is not None:
-        block_hash = rpc.call("chain_getBlockHash", block)
-        if block_hash is None:
-            raise ValueError(f"block {block} not found")
-        return block, block_hash
-    block_hash = rpc.call("chain_getFinalizedHead")
-    header = rpc.call("chain_getHeader", block_hash)
-    return int(header["number"], 16), block_hash
+def finalized_hash(rpc: Rpc) -> str:
+    return rpc.call("chain_getFinalizedHead")
 
 
-def fetch(rpc: Rpc, block: int | None = None) -> Snapshot:
-    started = time.monotonic()
-    number, block_hash = resolve_block(rpc, block)
+def hash_of(rpc: Rpc, block: int | None) -> str:
+    """Hash of the given block, or of the latest finalized one."""
+    if block is None:
+        return finalized_hash(rpc)
+    block_hash = rpc.call("chain_getBlockHash", block)
+    if block_hash is None:
+        raise ValueError(f"block {block} not found")
+    return block_hash
 
-    # Round trip 1: which subnets exist, network-wide values, runtime version.
+
+def list_netuids(rpc: Rpc, block_hash: str) -> list[int]:
     prefix = "0x" + storage_prefix(NETWORKS_ADDED.pallet, NETWORKS_ADDED.name).hex()
-    global_keys = {name: item.key() for name, item in GLOBAL_ITEMS.items()}
-    keys, global_values, version = rpc.batch([
-        ("state_getKeysPaged", [prefix, 1000, None, block_hash]),
-        ("state_queryStorageAt", [list(global_keys.values()), block_hash]),
-        ("state_getRuntimeVersion", [block_hash]),
-    ])
-    netuids = sorted(int.from_bytes(scale.from_hex(k)[32:34], "little") for k in keys)
-    raw_globals = {k: v for change_set in global_values for k, v in change_set["changes"]}
+    keys = rpc.call("state_getKeysPaged", prefix, 1000, None, block_hash)
+    return sorted(int.from_bytes(scale.from_hex(k)[32:34], "little") for k in keys)
 
-    # Round trip 2: every per-subnet item for every subnet.
-    wanted = {(netuid, name): item.key(netuid) for netuid in netuids for name, item in SUBNET_ITEMS.items()}
-    values = _query(rpc, list(wanted.values()), block_hash)
+
+def _read(rpc: Rpc, netuids: list[int], block_hash: str) -> tuple[dict[str, str | None], bool]:
+    """Every item of the listed subnets and the network-wide values in one request, and
+    whether the list is still the chain's: no subnet added or removed since it was taken."""
+    listed = [NETWORKS_ADDED.key(netuid) for netuid in netuids]
+    keys = [item.key(netuid) for netuid in netuids for item in SUBNET_ITEMS.values()]
+    keys += [item.key() for item in GLOBAL_ITEMS.values()] + listed + [TOTAL_NETWORKS.key()]
+    values = _query(rpc, keys, block_hash)
+    current = (_decode(TOTAL_NETWORKS, values.get(TOTAL_NETWORKS.key())) == len(netuids)
+               and all(_decode(NETWORKS_ADDED, values.get(key)) for key in listed))
+    return values, current
+
+
+def fetch(rpc: Rpc, block: int | None = None, block_hash: str | None = None,
+          netuids: list[int] | None = None) -> Snapshot:
+    """The state at `block_hash`, else at block number `block`, else at the latest finalized
+    block. `netuids` is the subnet list of an earlier snapshot (see the module text)."""
+    started = time.monotonic()
+    block_hash = block_hash or hash_of(rpc, block)
+    values, current = _read(rpc, netuids, block_hash) if netuids else ({}, False)
+    if not current:
+        netuids = list_netuids(rpc, block_hash)
+        values, _ = _read(rpc, netuids, block_hash)
 
     subnets = {}
     for netuid in netuids:
         subnet = Subnet(netuid)
         for name, item in SUBNET_ITEMS.items():
-            setattr(subnet, name, _decode(item, values.get(wanted[(netuid, name)])))
+            setattr(subnet, name, _decode(item, values.get(item.key(netuid))))
         subnets[netuid] = subnet
-
-    snapshot = Snapshot(block=number, block_hash=block_hash, spec_version=version["specVersion"], subnets=subnets)
-    for name, item in GLOBAL_ITEMS.items():
-        setattr(snapshot, name, _decode(item, raw_globals.get(global_keys[name])))
-    log.debug("snapshot of block %d: %d subnets, %d keys in %.2fs", number, len(netuids),
-              len(wanted) + len(global_keys), time.monotonic() - started)
+    network = {name: _decode(item, values.get(item.key())) for name, item in GLOBAL_ITEMS.items()}
+    snapshot = Snapshot(block_hash=block_hash, subnets=subnets, **network)
+    log.debug("snapshot of block %d: %d subnets, %d keys in %.2fs", snapshot.block, len(netuids), len(values),
+              time.monotonic() - started)
     return snapshot
