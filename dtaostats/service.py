@@ -114,9 +114,9 @@ def check(rpc: Rpc, block: int | None) -> bool:
     """Model block B+1 from the state at block B and compare with what the chain recorded."""
     if block is None:
         after = chain.fetch(rpc, recorded=True)
-        before = chain.fetch(rpc, after.block - 1, netuids=list(after.subnets))
+        before = chain.fetch(rpc, after.block - 1, netuids=list(after.subnets), recorded=True)
     else:
-        before = chain.fetch(rpc, block)
+        before = chain.fetch(rpc, block, recorded=True)
         after = chain.fetch(rpc, block + 1, netuids=list(before.subnets), recorded=True)
     flows = simulate.one_block(before)
     fields = {"tao_in": "tao_in_emission", "alpha_in": "alpha_in_emission",
@@ -128,11 +128,30 @@ def check(rpc: Rpc, block: int | None) -> bool:
             error = abs(flow[name] - getattr(recorded, attr))
             if error > worst[name][0]:
                 worst[name] = (error, netuid)
-    ok = all(error < 1e-6 for error, _ in worst.values())
+    # Root's and the stakers' alpha are added to pending pots, which an epoch in the block
+    # empties: those subnets are left out, and root's pot while its alpha is recycled.
+    pots = {"root_alpha": "pending_root", "staker_alpha": "pending_validator"}
+    worst_pot = {name: (0.0, None) for name in pots}
+    counted = {name: 0 for name in pots}
+    for netuid, flow in flows.items():
+        if after.subnets[netuid].last_epoch_block == after.block:
+            continue
+        for name, attr in pots.items():
+            if name == "root_alpha" and not flow["root_paid"]:
+                continue
+            added = getattr(after.subnets[netuid], attr) - getattr(before.subnets[netuid], attr)
+            error = abs(flow[name] - added)
+            counted[name] += 1
+            if error > worst_pot[name][0]:
+                worst_pot[name] = (error, netuid)
+    ok = all(error < 1e-6 for error, _ in worst.values()) and all(error < 2e-9 for error, _ in worst_pot.values())
     log.info("model check, block %d -> %d, %d subnets: %s", before.block, after.block, len(flows),
              "OK" if ok else "MISMATCH")
     for name, (error, netuid) in worst.items():
-        log.info("  %-10s largest difference %.3g%s", name, error, f" (subnet {netuid})" if netuid is not None else "")
+        log.info("  %-12s largest difference %.3g%s", name, error, f" (subnet {netuid})" if netuid is not None else "")
+    for name, (error, netuid) in worst_pot.items():
+        log.info("  %-12s largest difference %.1f rao over %d subnets%s", name, error * 1e9, counted[name],
+                 f" (subnet {netuid})" if netuid is not None else "")
     return ok
 
 

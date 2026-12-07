@@ -19,8 +19,10 @@ block step (runtime spec 498) without any trading.
   `state_queryStorageAt` of ~3,600 storage values (0.4 MB), plus a one-line
   poll for the finalized head. No per-hotkey scans.
 - **Checked against the chain.** `--check` replays one block with the model
-  and compares every subnet's emission, injection and chain buy with what the
-  chain recorded; they agree to ~1e-9 τ.
+  and compares, for every subnet, the emission, injection and chain buy with
+  what the chain recorded (TAO to ~1 rao), and root's and the stakers' alpha
+  with what the chain adds to their pending pots (within 1.3 rao; the chain
+  rounds each down to whole rao).
 - **The numbers of dtaostats.io where its definitions still hold**, and the
   chain's own where the old script has fallen behind it (see
   [What changed](#what-changed-compared-to-dtaostatsio)).
@@ -93,8 +95,9 @@ this output (for example mount `./data` as the frontend's `/srv/data`).
   update takes ~4 s instead of ~7 s.
 - **Floats and a step of 20 blocks, not the runtime's fixed point every
   block.** That is what makes a 28-day run take 3 s instead of most of a
-  minute, so every block can get its own files. The price paid is small: `--check` shows
-  the per-block flows agree with the chain to ~1e-9 τ, and stepping every
+  minute, so every block can get its own files. The price paid is small: the per-block
+  flows written come from a separate one-block run and `--check` shows they agree
+  with the chain to about a rao, and stepping every
   block instead (`--step 1`, 49 s) moves no subnet's 1, 7 or 28-day price
   change by more than 0.005 percentage points. The current site also runs
   `tokenomics.py --step 20`.
@@ -172,9 +175,10 @@ simulated horizon as `yield_pct`, `price_drop_pct`, `net_yield_pct`,
 `est_price_drop_pct` and `est_yield_pct` (objects keyed by the number of days,
 e.g. `"yield_pct": {"1": 0.16, "7": 1.1, "28": 4.6}`),
 `emission_split`, `root_share`, `takeover` (the original CSV's scenario
-columns, under their names) and this block's flows: `emission_share`,
+columns, under their names) and the next block's flows: `emission_share`,
 `tao_emission`, `tao_injected`, `alpha_injected`, `chain_buy_tao`,
-`alpha_emission`, `root_alpha`, `staker_alpha`.
+`alpha_emission`, `root_alpha`, `staker_alpha`. These come from the model run
+for one block, the same code `--check` compares with the chain.
 
 `dtaostats.csv` starts with the 48 columns of the original file in their
 order, followed by the new columns; horizons other than 1, 7 and 28 days add

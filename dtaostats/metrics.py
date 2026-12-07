@@ -8,13 +8,9 @@ deregistration rule.
 
 import math
 
-from .chain import Snapshot, Subnet
+from .chain import DEFAULT_VALIDATOR_SHARE, Snapshot, Subnet
 from .pool import Pool
 
-# Root is paid V0 * root_proportion of a subnet's emission off the top of the
-# validator slot, with V0 the default validator share (runtime
-# `baseline_root_emission_share`), whatever split the subnet owner chose.
-DEFAULT_VALIDATOR_SHARE = 0.41
 TOTAL_SUPPLY = 21_000_000.0
 DTAO_LAUNCH_BLOCK = 4_920_350
 

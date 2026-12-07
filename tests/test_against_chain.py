@@ -98,6 +98,25 @@ class EmissionModelTest(unittest.TestCase):
                 with self.subTest(subnet=netuid, field=field):
                     self.assertAlmostEqual(flow[field], chain[field], delta=1e-6)
 
+    def test_written_flows_are_the_next_blocks(self):
+        """The flows in the output come from a one-block run, not from the first 20-block step."""
+        base, selling = simulate.scenarios(SNAPSHOT, (1,), step=20)
+        exact = simulate.one_block(SNAPSHOT)
+        for netuid, flow in exact.items():
+            for run in (base, selling):
+                with self.subTest(subnet=netuid):
+                    self.assertEqual(run[netuid].first_block["root_alpha"], flow["root_alpha"])
+                    self.assertEqual(run[netuid].first_block["staker_alpha"], flow["staker_alpha"])
+                    self.assertEqual(run[netuid].first_block["chain_buy_tao"], flow["excess_tao"])
+
+    def test_default_split_is_the_runtimes(self):
+        """InitialSubnetOwnerCut 11,796 / 65,535 to the owner, half the rest to validators,
+        as U96F32 fractions: root is paid 0.4100022886... of the root proportion, not 0.41."""
+        from dtaostats.chain import DEFAULT_VALIDATOR_SHARE, LEGACY_EMISSION_WEIGHTS
+        self.assertAlmostEqual(DEFAULT_VALIDATOR_SHARE, 0.4100022886414081, delta=1e-16)
+        self.assertAlmostEqual(LEGACY_EMISSION_WEIGHTS[2], 0.17999542224, delta=1e-10)
+        self.assertAlmostEqual(sum(LEGACY_EMISSION_WEIGHTS), 1.0, delta=1e-9)
+
     def test_emission_shares_add_up_and_respect_miner_burn(self):
         flows = simulate.one_block(SNAPSHOT)
         self.assertAlmostEqual(sum(f["share"] for f in flows.values()), 1.0, places=9)

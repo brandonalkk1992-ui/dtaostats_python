@@ -30,6 +30,11 @@ class ScheduleTest(unittest.TestCase):
         args = parse_args([])
         self.assertEqual((args.every, args.keep, args.horizons), (1, 0, (1, 7, 28)))
 
+    def test_default_node_is_the_one_on_this_machine(self):
+        """A locked-down run with no settings must find its node without the internet."""
+        with mock.patch.dict("os.environ", clear=True):
+            self.assertEqual(parse_args([]).url, "ws://127.0.0.1:9944")
+
 
 class SettingsTest(unittest.TestCase):
     def test_root_selling_is_a_share(self):

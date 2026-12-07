@@ -98,7 +98,7 @@ def _pay_root(st: State, root_alpha: float, root_paid: bool, selling: float) -> 
     return sold
 
 
-def _pay_alpha(st: State, alpha_emission: float, root_prop: float, root_paid: bool,
+def _pay_alpha(st: State, alpha_emission: float, root_weighted: float, root_paid: bool,
                scenario: Scenario) -> tuple[float, float, float, float]:
     """Split the alpha emission [burn, recycle, owner, validator, miner]; root's share comes off
     the top of the validator slot and the gamma shares wait for the epoch.
@@ -106,6 +106,10 @@ def _pay_alpha(st: State, alpha_emission: float, root_prop: float, root_paid: bo
     split = st.split
     st.alpha_out += alpha_emission
     st.alpha_out -= alpha_emission * split["recycle"]  # burn stays in alpha_out, recycle leaves it
+    # Root's proportion is read again here, after the block's alpha is minted (injection, alpha
+    # out, recycle), as `emit_to_subnets` does; the injection cap used the one from before.
+    issuance = st.pool.alpha + st.alpha_out + st.reservoir_alpha
+    root_prop = root_weighted / (root_weighted + issuance) if root_weighted + issuance > 0 else 0.0
     validator_slot = alpha_emission * split["validator"]
     root_alpha = min(alpha_emission * DEFAULT_VALIDATOR_SHARE * root_prop, validator_slot)
     to_stakers = validator_slot - root_alpha
@@ -128,7 +132,7 @@ def _pay_alpha(st: State, alpha_emission: float, root_prop: float, root_paid: bo
 
 
 def _first_block(st: State, share: float, n: int, tao_emission: float, injected: tuple,
-                 alpha_emission: float, paid: tuple) -> dict:
+                 alpha_emission: float, paid: tuple, root_paid: bool) -> dict:
     """Per-block flows of the first step, for the output and the model check."""
     tao_in, alpha_in, excess, bought = injected
     root_alpha, root_sold, to_stakers, withheld = paid
@@ -146,6 +150,7 @@ def _first_block(st: State, share: float, n: int, tao_emission: float, injected:
         "staker_alpha": to_stakers / n,
         "miner_alpha_withheld": withheld / n,
         "alpha_burned": burned / n,
+        "root_paid": root_paid,
     }
 
 
@@ -157,9 +162,9 @@ def _emit(net: Network, st: State, tao_emission: float, share: float, n: int, ro
     alpha_emission = st.emission_band[0] * n
     root_prop = net.root_weighted / (net.root_weighted + issuance) if net.root_weighted + issuance > 0 else 0.0
     injected = _inject(st, tao_emission, root_prop * alpha_emission)
-    paid = _pay_alpha(st, alpha_emission, root_prop, root_paid, net.scenario)
+    paid = _pay_alpha(st, alpha_emission, net.root_weighted, root_paid, net.scenario)
     if not st.first_block:
-        st.first_block = _first_block(st, share, n, tao_emission, injected, alpha_emission, paid)
+        st.first_block = _first_block(st, share, n, tao_emission, injected, alpha_emission, paid, root_paid)
 
 
 def _run_epochs(net: Network) -> None:
@@ -242,9 +247,16 @@ def scenarios(snap: Snapshot, days=DEFAULT_HORIZONS, step: int = 20, root_sellin
     base, selling = Scenario(root_selling), Scenario(root_selling, miners_sell=True)
     args = (snap, tuple(days), step)
     if executor is None:
-        return simulate(*args, base), simulate(*args, selling)
-    first, second = executor.submit(simulate, *args, base), executor.submit(simulate, *args, selling)
-    return first.result(), second.result()
+        runs = simulate(*args, base), simulate(*args, selling)
+    else:
+        first, second = executor.submit(simulate, *args, base), executor.submit(simulate, *args, selling)
+        runs = first.result(), second.result()
+    # The per-block flows written are the next block's, from a run of one block: a step's
+    # flows are its average, and a chain buy of `step` blocks at once is not `step` buys.
+    for netuid, st in simulate(snap, days=(), step=1, scenario=base, blocks=1).items():
+        for run in runs:
+            run[netuid].first_block = st.first_block
+    return runs
 
 
 def one_block(snap: Snapshot) -> dict[int, dict]:
@@ -252,7 +264,8 @@ def one_block(snap: Snapshot) -> dict[int, dict]:
 
     Runs the same code as `simulate` for a single block, to compare with what
     the chain records for that block (SubnetTaoInEmission, SubnetAlphaInEmission,
-    SubnetExcessTao, SubnetAlphaOutEmission).
+    SubnetExcessTao, SubnetAlphaOutEmission) and with what it adds to root's and the
+    stakers' pending alpha (PendingRootAlphaDivs, PendingValidatorEmission).
     """
     states = simulate(snap, days=(), step=1, blocks=1)
     return {
@@ -261,6 +274,9 @@ def one_block(snap: Snapshot) -> dict[int, dict]:
             "alpha_in": st.first_block["alpha_injected"],
             "excess_tao": st.first_block["chain_buy_tao"],
             "alpha_out": st.first_block["alpha_emission"],
+            "root_alpha": st.first_block["root_alpha"],
+            "staker_alpha": st.first_block["staker_alpha"],
+            "root_paid": st.first_block["root_paid"],
             "share": st.first_block["emission_share"],
         }
         for netuid, st in states.items() if st.eligible

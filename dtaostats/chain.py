@@ -24,9 +24,19 @@ from .rpc import Rpc
 
 log = logging.getLogger(__name__)
 
+# The runtime's canonical split [burn, recycle, owner, validator, miner] for a subnet that never
+# set its own (`default_emission_weights`): the owner gets InitialSubnetOwnerCut, 11,796 / 65,535
+# ("18%"), validators half the rest and miners the remainder, in u64 parts of u64::MAX.
+_OWNER_PARTS = 11_796 * scale.U64_ONE // 65_535
+_VALIDATOR_PARTS = (scale.U64_ONE - _OWNER_PARTS) // 2
+_MINER_PARTS = scale.U64_ONE - _OWNER_PARTS - _VALIDATOR_PARTS
+# Root is paid DEFAULT_VALIDATOR_SHARE (0.4100022886..., "41%") times the root proportion of every
+# subnet's emission, whatever split its owner chose (`baseline_root_emission_share`).
+DEFAULT_VALIDATOR_SHARE = scale.fraction(_VALIDATOR_PARTS)
+
 # Defaults the runtime uses for absent map entries (ValueQuery defaults).
-LEGACY_EMISSION_WEIGHTS = [0.0, 0.0, 0.18, 0.41, 0.41]  # burn, recycle, owner, validator, miner
-DEFAULT_TAO_WEIGHT = 971_718_665_099_567_868 / (2**64 - 1)
+LEGACY_EMISSION_WEIGHTS = [0.0, 0.0] + [scale.fraction(p) for p in (_OWNER_PARTS, _VALIDATOR_PARTS, _MINER_PARTS)]
+DEFAULT_TAO_WEIGHT = scale.fraction(971_718_665_099_567_868)
 
 
 @dataclass(frozen=True)
@@ -93,6 +103,8 @@ RECORDED_ITEMS: dict[str, Item] = {
     "alpha_in_emission": _sub("SubnetAlphaInEmission", scale.balance, 0.0),
     "alpha_out_emission": _sub("SubnetAlphaOutEmission", scale.balance, 0.0),
     "excess_tao": _sub("SubnetExcessTao", scale.balance, 0.0),
+    "pending_root": _sub("PendingRootAlphaDivs", scale.balance, 0.0),
+    "pending_validator": _sub("PendingValidatorEmission", scale.balance, 0.0),
 }
 
 # Network-wide values, attribute name -> item.
@@ -135,6 +147,8 @@ class Subnet:
     alpha_in_emission: float = 0.0
     alpha_out_emission: float = 0.0
     excess_tao: float = 0.0
+    pending_root: float = 0.0  # root's alpha dividends accrued since the last epoch (read for --check)
+    pending_validator: float = 0.0  # the alpha stakers' accrued since the last epoch (read for --check)
     emission_enabled: bool = True
     subtoken_enabled: bool = False
     registration_allowed: bool = True

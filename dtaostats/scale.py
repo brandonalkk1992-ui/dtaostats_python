@@ -84,17 +84,26 @@ def u64f64(b: bytes) -> float:
 
 
 def u64_fraction(b: bytes) -> float:
-    """u64 interpreted as parts of u64::MAX (e.g. TaoWeight)."""
-    return int.from_bytes(b, "little") / (2**64 - 1)
+    """u64 interpreted as parts of u64::MAX (e.g. TaoWeight), as the runtime reads it."""
+    return fraction(int.from_bytes(b, "little"))
 
 
 def perquintill(b: bytes) -> float:
     return int.from_bytes(b, "little") / 1e18
 
 
+U64_ONE = 2**64 - 1
+
+
+def fraction(parts: int) -> float:
+    """u64 parts of u64::MAX as the runtime turns them into a fraction
+    (`emission_weight_to_fixed`): a U96F32, so cut to 32 fractional bits."""
+    return ((parts << 32) // U64_ONE) / 2**32
+
+
 def u64_fractions(b: bytes) -> list[float]:
-    """Vec<u64> of parts of u64::MAX (e.g. SubnetEmissionWeights)."""
-    return [v / (2**64 - 1) for v in Reader(b).vec(lambda r: r.uint(8))]
+    """Vec<u64> of parts of u64::MAX (e.g. SubnetEmissionWeights), as the runtime reads them."""
+    return [fraction(v) for v in Reader(b).vec(lambda r: r.uint(8))]
 
 
 def gamma_shares(b: bytes) -> list[tuple[int, float]]:
