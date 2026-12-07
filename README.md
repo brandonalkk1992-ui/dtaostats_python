@@ -20,9 +20,9 @@ block step (runtime spec 498) without any trading.
   poll for the finalized head. No per-hotkey scans.
 - **Checked against the chain.** `--check` replays one block with the model
   and compares, for every subnet, the emission, injection and chain buy with
-  what the chain recorded (TAO to ~1 rao), and root's and the stakers' alpha
-  with what the chain adds to their pending pots (within 1.3 rao; the chain
-  rounds each down to whole rao).
+  what the chain recorded (TAO within 1 rao, alpha within 3 rao), and root's
+  and the stakers' alpha with what the chain adds to their pending pots
+  (within 1.3 rao; the chain rounds each down to whole rao).
 - **The numbers of dtaostats.io where its definitions still hold**, and the
   chain's own where the old script has fallen behind it (see
   [What changed](#what-changed-compared-to-dtaostatsio)).

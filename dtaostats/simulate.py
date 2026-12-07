@@ -22,6 +22,7 @@ whether miners sell their incentive.
 """
 
 import logging
+import math
 import time
 from dataclasses import dataclass
 
@@ -65,7 +66,8 @@ def _inject(st: State, tao_emission: float, alpha_cap: float) -> tuple[float, fl
     """Pool injection: TAO plus price-neutral alpha, the alpha capped at `alpha_cap`; the TAO
     over the cap buys alpha for the protocol (chain buy). Returns (tao_in, alpha_in, excess, bought)."""
     pool = st.pool
-    price = pool.price
+    # the runtime divides by the price as a U96F32, so cut to 32 fractional bits (`get_subnet_terms`)
+    price = math.floor(pool.price * 2**32) / 2**32
     if not st.emission_enabled or tao_emission <= 0 or price <= 0:
         return 0.0, 0.0, 0.0, 0.0
     alpha_in = tao_emission / price
