@@ -13,8 +13,8 @@ block step (runtime spec 498) without any trading.
 - **Python standard library only.** No pip packages; runs on the official
   `python:3.12-slim` image without a build step.
 - **A JSON for every block.** By default it follows the chain and rewrites the
-  files for each finalized block: about 1 s to read the chain and 3 s to
-  simulate, a third of a 12-second block.
+  files for each finalized block: about 0.1 s to read a local node and 3 s
+  to simulate, a quarter of a 12-second block.
 - **Light on the node.** One request per block, a single
   `state_queryStorageAt` of ~3,600 storage values (0.4 MB), plus a one-line
   poll for the finalized head. No per-hotkey scans.
@@ -284,15 +284,16 @@ tests/          unittest suites; fixtures captured at block 9631448
 The settings once at the start, then one line per update:
 
 ```
-2026-12-04T01:31:04Z INFO dtaostats-backend 1.1.0, node wss://entrypoint-finney.opentensor.ai:443
-2026-12-04T01:31:04Z INFO running as uid 1000, the owner of /data
-2026-12-04T01:31:04Z INFO simulating 1, 7, 28 days in steps of 20 blocks, root sells 100% of its dividends
-2026-12-04T01:31:04Z INFO updating /data every block
-2026-12-04T01:31:08Z INFO block 9645305: 131 subnets | chain 1.1s (2 requests, 2 calls, 0.42 MB, 1.07s) | simulation 2.7s | wrote /data/dtaostats.json, /data/dtaostats.csv
-2026-12-04T01:31:19Z INFO block 9645306: 131 subnets | chain 0.9s (1 request, 1 call, 0.41 MB, 0.84s) | simulation 2.7s | wrote /data/dtaostats.json, /data/dtaostats.csv
+2026-12-07T00:07:48Z INFO dtaostats-backend 1.2.0, node ws://127.0.0.1:9944
+2026-12-07T00:07:48Z INFO simulating 1, 7, 28 days in steps of 20 blocks, root sells 100% of its dividends
+2026-12-07T00:07:48Z INFO updating /data every block
+2026-12-07T00:07:51Z INFO block 9666487: 132 subnets | chain 0.1s (2 requests, 2 calls, 0.43 MB, 0.04s) | simulation 2.8s | wrote /data/dtaostats.json, /data/dtaostats.csv
+2026-12-07T00:08:02Z INFO block 9666488: 132 subnets | chain 0.1s (1 request, 1 call, 0.42 MB, 0.03s) | simulation 2.9s | wrote /data/dtaostats.json, /data/dtaostats.csv
 ```
 
-The first update also lists the subnets, hence its second request.
+This is a bare `docker compose up -d` next to a local node. The first update also
+lists the subnets, hence its second request. When `./data` belongs to a user
+other than root, a line `running as uid N, the owner of /data` follows the first.
 
 Node errors are logged with the retry, blocks skipped after a long stall with
 a warning; `LOG_LEVEL=DEBUG` adds tracebacks and per-phase timings.
