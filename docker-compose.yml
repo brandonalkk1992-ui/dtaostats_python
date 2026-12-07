@@ -3,8 +3,14 @@ services:
     image: python:3.12-slim
     working_dir: /app
     command: ["python", "-m", "dtaostats", "--out", "/data"]
+    # The node on this machine, over the host's network, so a node that listens only on
+    # 127.0.0.1 works too. At runtime the node is the only connection. Without host
+    # networking: remove network_mode, add extra_hosts ["host.docker.internal:host-gateway"]
+    # and set SUBTENSOR_URL=ws://host.docker.internal:9944 (the node must then accept RPC
+    # from containers, e.g. --rpc-external).
+    network_mode: host
     environment:
-      SUBTENSOR_URL: ${SUBTENSOR_URL:-wss://entrypoint-finney.opentensor.ai:443}
+      SUBTENSOR_URL: ${SUBTENSOR_URL:-ws://127.0.0.1:9944}
       DTAOSTATS_EVERY: ${DTAOSTATS_EVERY:-1}
       DTAOSTATS_STEP: ${DTAOSTATS_STEP:-20}
       DTAOSTATS_HORIZONS: ${DTAOSTATS_HORIZONS:-1,7,28}
@@ -17,8 +23,6 @@ services:
     volumes:
       - ./dtaostats:/app/dtaostats:ro
       - ./data:/data
-    extra_hosts:
-      - "host.docker.internal:host-gateway"  # reach a node on the host: ws://host.docker.internal:9944
     healthcheck:
       test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(time.time() - os.path.getmtime('/data/dtaostats.json') > 180)"]
       interval: 60s

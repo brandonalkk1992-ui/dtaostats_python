@@ -16,7 +16,7 @@ from .rpc import Rpc, RpcStats
 
 log = logging.getLogger("dtaostats")
 
-DEFAULT_URL = "wss://entrypoint-finney.opentensor.ai:443"
+DEFAULT_URL = "ws://127.0.0.1:9944"  # the node on the same machine; nothing else is contacted
 BLOCK_SECONDS = 12
 MAX_CATCH_UP = 3  # missed blocks worth computing after a slow update; older ones are skipped
 

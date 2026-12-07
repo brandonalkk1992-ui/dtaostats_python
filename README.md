@@ -5,6 +5,11 @@ node: the current pool, supply and deregistration figures of every subnet,
 plus yields and price changes from a 28-day simulation of the chain's own
 block step (runtime spec 498) without any trading.
 
+- **Runs locked down, next to your node.** `docker compose up -d` with no
+  settings follows the node on the same machine (`ws://127.0.0.1:9944`, host
+  networking); at runtime that node is its only connection. Installing needs
+  Docker Hub only, for the `python:3.12-slim` image: `registry-1.docker.io`,
+  `auth.docker.io`, `production.cloudfront.docker.com`.
 - **Python standard library only.** No pip packages; runs on the official
   `python:3.12-slim` image without a build step.
 - **A JSON for every block.** By default it follows the chain and rewrites the
@@ -26,21 +31,24 @@ block step (runtime spec 498) without any trading.
 docker compose up -d
 ```
 
-This writes `./data/dtaostats.json` and `./data/dtaostats.csv` for every
-finalized block; `docker compose logs -f` shows one line per block.
+This follows the subtensor node on this machine (RPC on `127.0.0.1:9944`)
+and writes `./data/dtaostats.json` and `./data/dtaostats.csv` for every
+finalized block; `docker compose logs -f` shows one line per block. Nothing
+else is contacted at runtime. A node elsewhere:
+`SUBTENSOR_URL=ws://<node>:9944 docker compose up -d`.
 
 Without Docker (Python 3.11+):
 
 ```sh
 python3 -m dtaostats                 # update ./data on every finalized block
 python3 -m dtaostats --once          # latest finalized block, then exit
-python3 -m dtaostats --block 9645222 --url wss://archive.chain.opentensor.ai:443
+python3 -m dtaostats --block 9645222 --url ws://<archive-node>:9944
 python3 -m dtaostats --check         # verify the emission model against the chain
 ```
 
 | Setting | Flag | Environment | Default |
 |---|---|---|---|
-| Node endpoint (ws, wss, http, https) | `--url` | `SUBTENSOR_URL` | `wss://entrypoint-finney.opentensor.ai:443` |
+| Node endpoint (ws, wss, http, https) | `--url` | `SUBTENSOR_URL` | `ws://127.0.0.1:9944` |
 | Output directory | `--out` | `DTAOSTATS_OUT` | `./data` (`/data` in the container) |
 | Blocks between updates | `--every` | `DTAOSTATS_EVERY` | `1` (every finalized block) |
 | Simulated horizons in days | `--horizons` | `DTAOSTATS_HORIZONS` | `1,7,28` |
@@ -50,9 +58,10 @@ python3 -m dtaostats --check         # verify the emission model against the cha
 | Also keep the JSON of the newest N blocks as `blocks/<block>.json` | `--keep` | `DTAOSTATS_KEEP` | `0` (off) |
 | Log level | `--log-level` | `LOG_LEVEL` | `INFO` |
 
-Any node works, a local archive or lite node best: from the container it is
-`SUBTENSOR_URL=ws://host.docker.internal:9944 docker compose up -d`. Blocks
-older than ~256 (`--block`) need an archive node. The node must accept
+Any node works, a local archive or lite node best. The container uses the
+host's network, so `127.0.0.1` is the machine running Docker; the compose file
+also shows how to run it without host networking. Blocks older than ~256
+(`--block`) need an archive node. The node must accept
 JSON-RPC over HTTP on its RPC port, which Substrate nodes do by default.
 
 To serve the files with the dtaostats frontend, point its data directory at
